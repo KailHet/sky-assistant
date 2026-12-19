@@ -13,7 +13,7 @@ import traceback
 import uuid
 from pathlib import Path
 
-from . import providers, screen
+from . import i18n, providers, screen
 from .bus import Bus, RunLog
 from .commands import Command, describe, kind_of, marker_of, parse_line, short
 from .config import Config, app_dir
@@ -185,6 +185,13 @@ class AgentController:
         logs = list(self._log.recent) if self._log else []
         return {"state": st, "logs": logs}
 
+    # ---- язык серверных сообщений -----------------------------------------
+    def _lang(self) -> str:
+        return i18n.ui_language(self.cfg)
+
+    def _t(self, key: str, **vars) -> str:
+        return i18n.tr(self.cfg, key, **vars)
+
     # ---- управление --------------------------------------------------------
     def _begin(self, task: str, dry_run: bool, kind: str, extra_meta: dict | None = None) -> tuple[str, Path, RunLog]:
         """Создаёт запуск (каталог, лог, мета), сбрасывает состояние и шлёт reset в UI."""
@@ -245,13 +252,14 @@ class AgentController:
     def start(self, task: str, dry_run: bool = False) -> dict:
         task = (task or "").strip()
         if not task:
-            raise ValueError("Опишите задачу")
+            raise ValueError(self._t("server.task_empty"))
         if self.is_active():
-            raise RuntimeError("Агент уже работает — сначала остановите текущий запуск")
+            raise RuntimeError(self._t("server.already_running"))
         if not self.cfg.get("api_key"):
-            raise RuntimeError("Не задан API-ключ — откройте настройки и вставьте ключ")
+            raise RuntimeError(self._t("server.no_api_key"))
         run_id, run_dir, log = self._begin(task, dry_run, "task")
-        log.log("info", "system", "Запуск задачи: " + short(task, 200), run_id=run_id, dry_run=bool(dry_run))
+        log.log("info", "system", self._t("server.task_start", task=short(task, 200)),
+                run_id=run_id, dry_run=bool(dry_run))
         th = threading.Thread(target=self._run, args=(task, run_id, run_dir, log), name="sky-agent", daemon=True)
         self._thread = th
         th.start()
@@ -267,20 +275,21 @@ class AgentController:
         без нейросети и без API-ключа.
         """
         if not isinstance(preset, dict):
-            raise ValueError("Некорректный пресет")
-        name = str(preset.get("name") or "Пресет").strip() or "Пресет"
+            raise ValueError(self._t("server.preset_invalid"))
+        name = str(preset.get("name") or self._t("server.preset_default_name")).strip() \
+            or self._t("server.preset_default_name")
         instruction = str(preset.get("instruction") or "").strip()
         steps = [str(x) for x in (preset.get("steps") or []) if str(x).strip()]
         if instruction:
             if self.is_active():
-                raise RuntimeError("Агент уже работает — сначала остановите текущий запуск")
+                raise RuntimeError(self._t("server.already_running"))
             if not self.cfg.get("api_key"):
-                raise RuntimeError(f"В пресете «{name}» задана инструкция для нейросети — "
-                                   "нужен API-ключ (откройте настройки и вставьте ключ)")
+                raise RuntimeError(self._t("server.preset_instruction_no_key", name=name))
             extra = {"preset_id": preset.get("id"), "preset_name": name,
                      "agent_instruction": True, "steps": len(steps)}
             run_id, run_dir, log = self._begin(instruction, dry_run, "task", extra)
-            log.log("info", "system", f"Запуск пресета «{name}» (инструкция для нейросети): " + short(instruction, 200),
+            log.log("info", "system", self._t("server.preset_instruction_start", name=name,
+                                              instruction=short(instruction, 200)),
                     run_id=run_id, dry_run=bool(dry_run))
             th = threading.Thread(target=self._run, args=(instruction, run_id, run_dir, log),
                                   name="sky-agent", daemon=True)
@@ -288,13 +297,14 @@ class AgentController:
             th.start()
             return {"run_id": run_id, "preset": preset.get("id")}
         if not steps:
-            raise ValueError(f"В пресете «{name}» нет шагов")
+            raise ValueError(self._t("server.preset_no_steps", name=name))
         if self.is_active():
-            raise RuntimeError("Агент уже работает — сначала остановите текущий запуск")
-        task = f"Пресет «{name}»"
+            raise RuntimeError(self._t("server.already_running"))
+        task = self._t("server.preset_name", name=name)
         extra = {"preset_id": preset.get("id"), "preset_name": name, "steps": len(steps)}
         run_id, run_dir, log = self._begin(task, dry_run, "preset", extra)
-        log.log("info", "system", f"Запуск пресета «{name}»: шагов {len(steps)}", run_id=run_id, dry_run=bool(dry_run))
+        log.log("info", "system", self._t("server.preset_start", name=name, steps=len(steps)),
+                run_id=run_id, dry_run=bool(dry_run))
         th = threading.Thread(target=self._run_preset, args=(preset, run_id, run_dir, log), name="sky-preset", daemon=True)
         self._thread = th
         th.start()
@@ -362,7 +372,7 @@ class AgentController:
         except Exception:
             pass
         if was_waiting and self._log:
-            self._log.log("warn", "agent", "Остановка по команде пользователя")
+            self._log.log("warn", "agent", self._t("server.stop_requested"))
         return True
 
     def pause(self) -> bool:
@@ -372,7 +382,7 @@ class AgentController:
         if self.state.get("status") == "running":
             self._set(status="paused")
         if self._log:
-            self._log.log("info", "agent", "Пауза")
+            self._log.log("info", "agent", self._t("server.paused"))
         return True
 
     def resume(self) -> bool:
@@ -382,17 +392,17 @@ class AgentController:
         if self.state.get("status") == "paused":
             self._set(status="running")
         if self._log:
-            self._log.log("info", "agent", "Продолжаем работу")
+            self._log.log("info", "agent", self._t("server.resumed"))
         return True
 
     def answer(self, text: str) -> bool:
         text = (text or "").strip()
         if not text:
-            raise ValueError("Пустой ответ")
+            raise ValueError(self._t("server.empty_answer"))
         with self._lock:
             p = self._pending
             if not p or p["kind"] != "ask":
-                raise RuntimeError("Сейчас агент не задаёт вопрос")
+                raise RuntimeError(self._t("server.no_question"))
             p["box"]["answer"] = text
             p["event"].set()
         return True
@@ -401,7 +411,7 @@ class AgentController:
         with self._lock:
             p = self._pending
             if not p or p["kind"] != "confirm":
-                raise RuntimeError("Сейчас нет запроса на подтверждение")
+                raise RuntimeError(self._t("server.no_confirm"))
             p["box"]["allow"] = bool(allow)
             p["event"].set()
         return True
@@ -523,9 +533,12 @@ class AgentController:
         self.bus.emit({"type": "shot", "url": url, "w": shot.sw, "h": shot.sh, "ts": shot.ts})
         if self._log:
             mon = shot.monitor
-            where = f"монитор #{mon.get('index')} {shot.rect[2]}×{shot.rect[3]}" if (mon and len(shot.monitors or []) > 1) \
-                else f"рабочий стол {shot.rect[2]}×{shot.rect[3]}"
-            self._log.log("debug", "screen", f"Снимок экрана {shot.sw}×{shot.sh} ({where}, JPEG {len(shot.jpeg) // 1024} КБ)")
+            where = (self._t("server.shot_where_monitor", index=mon.get("index"),
+                             w=shot.rect[2], h=shot.rect[3])
+                     if (mon and len(shot.monitors or []) > 1)
+                     else self._t("server.shot_where_desktop", w=shot.rect[2], h=shot.rect[3]))
+            self._log.log("debug", "screen", self._t("server.shot_taken", sw=shot.sw, sh=shot.sh,
+                                                      where=where, kb=len(shot.jpeg) // 1024))
         return shot
 
     def _settle_and_shot(self, prev: screen.Shot) -> tuple[screen.Shot, bool]:
@@ -549,7 +562,9 @@ class AgentController:
             ratio = screen.changed_ratio(prev_thumb, new_thumb)
             changed = screen.is_screen_changed(prev_thumb, new_thumb)
         if self._log:
-            self._log.log("debug", "screen", f"Экран после хода: изменилось {ratio * 100:.2f}% пикселей -> {'изменился' if changed else 'без изменений'}")
+            self._log.log("debug", "screen", self._t(
+                "server.screen_after_turn", pct=f"{ratio * 100:.2f}",
+                state=self._t("server.screen_changed" if changed else "server.screen_unchanged")))
         return new_shot, changed
 
     # ---- вопросы пользователю ----------------------------------------------
@@ -564,7 +579,8 @@ class AgentController:
         self._set(pending=pending, status="waiting")
         self.bus.emit({"type": "pending", "pending": pending})
         if self._log:
-            self._log.log("info", "user", ("Вопрос пользователю: " if kind == "ask" else "Запрос подтверждения: ") + short(text, 200))
+            self._log.log("info", "user", self._t("server.ask_question" if kind == "ask" else "server.ask_confirm",
+                                                  text=short(text, 200)))
         while not ev.wait(0.1):
             if self._stop.is_set():
                 break
@@ -585,7 +601,7 @@ class AgentController:
             self._tl_update(entry, status="answered", answer=ans)
             self._tl("answer", text=ans)
             if self._log:
-                self._log.log("info", "user", "Ответ пользователя: " + short(ans, 300))
+                self._log.log("info", "user", self._t("server.user_answer", text=short(ans, 300)))
             return False, ans
         if stopped and box["allow"] is None:
             self._tl_update(entry, status="cancelled")
@@ -593,12 +609,13 @@ class AgentController:
         allow = bool(box["allow"])
         self._tl_update(entry, status="allowed" if allow else "denied")
         if self._log:
-            self._log.log("info", "user", "Пользователь " + ("подтвердил" if allow else "отклонил") + ": " + short(text, 160))
+            self._log.log("info", "user", self._t("server.user_confirmed" if allow else "server.user_denied",
+                                                  text=short(text, 160)))
         return True, allow
 
     # ---- разбор и исполнение команд ----------------------------------------
     def _process_line(self, line: str, turn: int, fb: list[str]) -> bool:
-        cmd = parse_line(line)
+        cmd = parse_line(line, self._lang())
         if cmd is None:
             return False
         if self._stop.is_set() or self._done:
@@ -608,11 +625,13 @@ class AgentController:
             return False
 
         if cmd.error:
-            self._tl("action", name=cmd.name or "?", icon="error", desc="Непонятная команда: " + short(cmd.raw, 90),
+            self._tl("action", name=cmd.name or "?", icon="error",
+                     desc=self._t("server.invalid_command", raw=short(cmd.raw, 90)),
                      raw=cmd.raw, status="fail", detail=cmd.error)
             fb.append(f"`{short(cmd.raw, 120)}` -> invalid command: {cmd.error}")
             if self._log:
-                self._log.log("warn", "action", f"Непонятная команда: {short(cmd.raw, 120)} — {cmd.error}", raw=cmd.raw)
+                self._log.log("warn", "action", self._t("server.invalid_command_detail",
+                                                         raw=short(cmd.raw, 120), error=cmd.error), raw=cmd.raw)
             return True
 
         name = cmd.name
@@ -626,14 +645,14 @@ class AgentController:
                 del self._notes[:-30]
             self._tl("note", text=text)
             if self._log:
-                self._log.log("info", "agent", "Заметка: " + short(text, 300))
+                self._log.log("info", "agent", self._t("server.note", text=short(text, 300)))
             return True
 
         if name == "say":
             text = args["text"]
             self._tl("say", text=text)
             if self._log:
-                self._log.log("info", "agent", "Агент говорит: " + short(text, 300))
+                self._log.log("info", "agent", self._t("server.agent_says", text=short(text, 300)))
             fb.append("Message shown to the user.")
             return True
 
@@ -643,7 +662,7 @@ class AgentController:
             self._done = True
             self._tl("done", text=text, ok=True)
             if self._log:
-                self._log.log("info", "agent", "Задача завершена: " + short(text, 400))
+                self._log.log("info", "agent", self._t("server.task_done", text=short(text, 400)))
             fb.append("You called done. The run ends after this turn.")
             return True
 
@@ -669,12 +688,12 @@ class AgentController:
                 self._limit_noted = True
                 fb.append(f"Command limit for this turn reached ({max_actions}); remaining commands were ignored.")
                 if self._log:
-                    self._log.log("warn", "agent", f"Достигнут лимит команд за ход ({max_actions}) — остальные проигнорированы")
+                    self._log.log("warn", "agent", self._t("server.command_limit", max_actions=max_actions))
             return True
 
         self._actions_this_turn += 1
         icon = kind_of(cmd)
-        desc = describe(cmd)
+        desc = describe(cmd, self._lang())
         shot_meta: dict = {}
         cur_shot = self._shot
         if cur_shot is not None:
@@ -684,7 +703,7 @@ class AgentController:
                 smon = None
             shot_meta = {"shot_monitor": smon, "shot_size": [cur_shot.sw, cur_shot.sh]}
         entry = self._tl("action", name=name, icon=icon, desc=desc, raw=cmd.raw, status="running",
-                         marker=marker_of(cmd), **shot_meta)
+                         marker=marker_of(cmd, self._lang()), **shot_meta)
         if self._log:
             self._log.log("info", "action", desc, raw=cmd.raw)
         started = time.time()
@@ -693,7 +712,7 @@ class AgentController:
         except Exception as e:  # noqa: BLE001
             res = {"status": "fail", "detail": str(e), "fb": f"`{cmd.raw}` -> FAILED: {e}"}
             if self._log:
-                self._log.log("error", "action", f"Ошибка выполнения {cmd.raw!r}: {e}")
+                self._log.log("error", "action", self._t("server.action_error", raw=repr(cmd.raw), error=e))
         self._turn_actions.append(name)
         if res["status"] in ("ok", "dry"):
             self._action_count += 1
@@ -712,15 +731,15 @@ class AgentController:
             if res.get("status") == "ok" and res.get("detail"):
                 extra = " — " + short(res["detail"], 200)
             elif res["status"] == "fail":
-                extra = " — ОШИБКА: " + short(res.get("detail") or "", 200)
+                extra = self._t("server.result_error", detail=short(res.get("detail") or "", 200))
             elif res["status"] == "dry":
-                extra = " — (dry-run, не выполнено)"
-            self._log.log(lvl, "action", f"Результат: {res['status']}{extra}", raw=cmd.raw,
+                extra = self._t("server.result_dry")
+            self._log.log(lvl, "action", self._t("server.result", status=res["status"], extra=extra), raw=cmd.raw,
                           status=res["status"], ms=upd["ms"])
         return True
 
     def _not_executed(self, cmd: Command, fb: str) -> dict:
-        return {"status": "dry", "detail": "не выполнено (dry-run)", "fb": "DRY RUN: not executed — " + fb}
+        return {"status": "dry", "detail": self._t("server.dry_detail"), "fb": "DRY RUN: not executed — " + fb}
 
     def _outside_shot(self, shot: screen.Shot, x: int, y: int, what: str) -> dict | None:
         """Проверка, что точка лежит внутри скриншота; иначе — отказ с понятной подсказкой."""
@@ -733,7 +752,8 @@ class AgentController:
                     f" if the target is on another monitor, run `monitor N` first.")
         msg = (f"{what} ({x}, {y}) is outside the screenshot ({shot.sw}x{shot.sh} px) — command NOT executed."
                f" Coordinates must be pixels of the screenshot you see.{hint}")
-        return {"status": "fail", "detail": f"координаты ({x}, {y}) вне скриншота {shot.sw}×{shot.sh}", "fb": msg}
+        return {"status": "fail", "detail": self._t("server.outside_shot", x=x, y=y, sw=shot.sw, sh=shot.sh),
+                "fb": msg}
 
     def _perform(self, cmd: Command, turn: int) -> dict:
         """Выполнить команду-действие. Возвращает {status, detail, fb, image?}."""
@@ -742,11 +762,11 @@ class AgentController:
         dry = self._dry_run
         shot = self._shot
         if shot is None:
-            raise RuntimeError("нет скриншота для перевода координат")
+            raise RuntimeError(self._t("server.no_shot"))
         w = inp()
 
         if self._switched_turn == turn and n in (MOUSE_CMDS | {"inspect"}):
-            return {"status": "fail", "detail": "сначала посмотрите новый скриншот",
+            return {"status": "fail", "detail": self._t("server.need_new_shot"),
                     "fb": f"`{cmd.raw}` was NOT executed: the screenshot was switched by `monitor` during this turn "
                           f"and you have not seen the new one yet. Look at the new screenshot in the next turn, "
                           f"then give coordinates on it."}
@@ -765,14 +785,14 @@ class AgentController:
             idx = a.get("index")
             monitors = screen.list_monitors() or []
             if len(monitors) <= 1:
-                return {"status": "ok", "detail": "один монитор",
+                return {"status": "ok", "detail": self._t("server.one_monitor"),
                         "fb": "There is only one monitor; `monitor` has no effect."}
             if idx is None:
                 pin = None
                 label = "auto (follows the active window)"
             else:
                 if not (1 <= int(idx) <= len(monitors)):
-                    return {"status": "fail", "detail": f"нет монитора №{idx}",
+                    return {"status": "fail", "detail": self._t("server.no_monitor", idx=idx),
                             "fb": f"monitor FAILED: there are only {len(monitors)} monitor(s) (valid numbers: 1..{len(monitors)})."}
                 pin = int(idx)
                 label = f"monitor #{pin}"
@@ -783,7 +803,7 @@ class AgentController:
             self._switched_turn = turn
             new_shot = self._take_shot()
             shown = new_shot.monitor.get("index") if new_shot.monitor else None
-            return {"status": "ok", "detail": f"показываю монитор #{shown}",
+            return {"status": "ok", "detail": self._t("server.showing_monitor", shown=shown),
                     "fb": f"Monitor selection: {label}. The screenshot is now monitor #{shown} "
                           f"({new_shot.sw}x{new_shot.sh} px); it is attached to the NEXT message. "
                           f"Do not click yet — wait for the next turn and give coordinates on the new screenshot."}
@@ -794,7 +814,8 @@ class AgentController:
             if dry:
                 return self._not_executed(cmd, fb)
             w.move_to(rx, ry)
-            return {"status": "ok", "detail": f"курсор → экран ({rx:.0f}, {ry:.0f})", "fb": fb}
+            return {"status": "ok", "detail": self._t("server.detail_cursor", rx=f"{rx:.0f}", ry=f"{ry:.0f}"),
+                    "fb": fb}
 
         if n in ("click", "double"):
             count = 2 if n == "double" else int(a.get("count") or 1)
@@ -804,7 +825,8 @@ class AgentController:
             if dry:
                 return self._not_executed(cmd, fb)
             w.click(rx, ry, button=button, count=count)
-            return {"status": "ok", "detail": f"экран ({rx:.0f}, {ry:.0f})", "fb": fb}
+            return {"status": "ok", "detail": self._t("server.detail_screen", rx=f"{rx:.0f}", ry=f"{ry:.0f}"),
+                    "fb": fb}
 
         if n == "drag":
             p1 = shot.to_real(a["x1"], a["y1"])
@@ -813,7 +835,8 @@ class AgentController:
             if dry:
                 return self._not_executed(cmd, fb)
             w.drag(p1[0], p1[1], p2[0], p2[1])
-            return {"status": "ok", "detail": f"экран ({p1[0]:.0f}, {p1[1]:.0f}) → ({p2[0]:.0f}, {p2[1]:.0f})", "fb": fb}
+            return {"status": "ok", "detail": self._t("server.detail_drag", x1=f"{p1[0]:.0f}", y1=f"{p1[1]:.0f}",
+                                                      x2=f"{p2[0]:.0f}", y2=f"{p2[1]:.0f}"), "fb": fb}
 
         if n == "scroll":
             rx, ry = shot.to_real(a["x"], a["y"])
@@ -830,7 +853,7 @@ class AgentController:
                 return self._not_executed(cmd, fb)
             w.type_text(text)
             time.sleep(0.06)
-            return {"status": "ok", "detail": f"{len(text)} симв.", "fb": fb}
+            return {"status": "ok", "detail": self._t("server.detail_chars", n=len(text)), "fb": fb}
 
         if n == "press":
             from .keys import pretty_combo
@@ -886,7 +909,7 @@ class AgentController:
             if dry:
                 return self._not_executed(cmd, fb)
             w.clipboard_set(text)
-            return {"status": "ok", "detail": f"{len(text)} симв. в буфере", "fb": fb}
+            return {"status": "ok", "detail": self._t("server.detail_clip", n=len(text)), "fb": fb}
 
         if n == "open":
             target = a["text"]
@@ -902,26 +925,30 @@ class AgentController:
             if dry:
                 return self._not_executed(cmd, fb)
             if bool(self.cfg.get("confirm_shell")) and not self._preset_mode:
-                _, allow = self._ask_user("confirm", f"Выполнить команду в cmd.exe?\n\n{cmdline}")
+                _, allow = self._ask_user("confirm", self._t("server.confirm_shell", cmdline=cmdline))
                 if not allow:
-                    return {"status": "blocked", "detail": "отклонено пользователем",
+                    return {"status": "blocked", "detail": self._t("server.denied_by_user"),
                             "fb": "User denied the shell command; it was NOT executed."}
             if self._log:
-                self._log.log("info", "exec", f"Запуск команды: {cmdline}")
+                self._log.log("info", "exec", self._t("server.exec_start", cmdline=cmdline))
             res = run_command(cmdline)
             out = res.get("output") or ""
             if self._log:
-                self._log.log("info", "exec", f"Команда завершена: код {res.get('code')}" + (" (ещё выполняется)" if res.get("running") else ""),
+                self._log.log("info", "exec", self._t(
+                    "server.exec_done", code=res.get("code"),
+                    suffix=self._t("server.exec_still_running") if res.get("running") else ""),
                               command=cmdline, code=res.get("code"), output=out, pid=res.get("pid"))
             if res.get("running"):
                 fb_out = f"`{short(cmdline, 120)}` is still running in the background (pid {res.get('pid')}). Partial output: {short(out, 400) or '(none)'}"
-                detail = f"выполняется в фоне (pid {res.get('pid')})"
+                detail = self._t("server.exec_background", pid=res.get("pid"))
                 return {"status": "ok", "detail": detail, "fb": fb_out, "output": out}
             status = "ok" if res.get("ok") else "fail"
             fb_out = f"`{short(cmdline, 120)}` exited with code {res.get('code')}. Output: {out[:1500] or '(no output)'}"
-            return {"status": status, "detail": f"код {res.get('code')}; вывод: {short(out, 200)}", "fb": fb_out, "output": out}
+            return {"status": status,
+                    "detail": self._t("server.exec_result", code=res.get("code"), output=short(out, 200)),
+                    "fb": fb_out, "output": out}
 
-        raise RuntimeError(f"команда {n} не поддерживается")
+        raise RuntimeError(self._t("server.command_not_supported", name=n))
 
     def _do_inspect(self, shot: screen.Shot, a: dict) -> dict:
         x, y, w_, h_ = int(a["x"]), int(a["y"]), int(a["w"]), int(a["h"])
@@ -934,7 +961,7 @@ class AgentController:
         fx2 = int(max(0, min(full.width, round(rx2 - left))))
         fy2 = int(max(0, min(full.height, round(ry2 - top))))
         if fx2 - fx1 < 8 or fy2 - fy1 < 8:
-            return {"status": "fail", "detail": "область вне экрана или слишком мала",
+            return {"status": "fail", "detail": self._t("server.inspect_small"),
                     "fb": "inspect FAILED: the region is outside the screen or too small."}
         crop = full.crop((fx1, fy1, fx2, fy2))
         # маленькие области увеличиваем, чтобы модель разглядела детали
@@ -966,8 +993,9 @@ class AgentController:
         self._inspect = {"data_url": data_url, "w": crop.width, "h": crop.height, "note": note}
         self._inspect_total += 1
         if self._log:
-            self._log.log("info", "screen", f"inspect: область ({x}, {y}, {w_}×{h_}) → {crop.width}×{crop.height}")
-        res = {"status": "ok", "detail": f"вырезка {crop.width}×{crop.height}",
+            self._log.log("info", "screen", self._t("server.inspect_log", x=x, y=y, w=w_, h=h_,
+                                                    cw=crop.width, ch=crop.height))
+        res = {"status": "ok", "detail": self._t("server.inspect_detail", cw=crop.width, ch=crop.height),
                "fb": f"inspect: zoomed crop of ({x}, {y}, {w_}x{h_}) will be attached to the next message."}
         if url:
             res["image"] = url
@@ -1000,7 +1028,7 @@ class AgentController:
         except providers.ProviderError as e:
             q.put({"type": "error", "error": e})
         except Exception as e:  # noqa: BLE001
-            q.put({"type": "error", "error": providers.ProviderError(f"Сбой потока: {e}")})
+            q.put({"type": "error", "error": providers.ProviderError(self._t("server.stream_error", error=e))})
         finally:
             q.put({"type": "end"})
 
@@ -1038,12 +1066,14 @@ class AgentController:
         payload["stream_options"] = {"include_usage": True}
 
         if self._log:
-            self._log.log("info", "model", f"Запрос к модели {model} (ход {turn}, сообщений: {len(payload['messages'])}, "
-                                           f"скриншот {self._shot.sw}×{self._shot.sh}, {len(self._shot.jpeg) // 1024} КБ)")
-            self._log.log("debug", "model", "Параметры запроса: " + json.dumps(
-                {k: v for k, v in payload.items() if k != "messages"}, ensure_ascii=False))
+            self._log.log("info", "model", self._t("server.request_model", model=model, turn=turn,
+                                                    n=len(payload["messages"]), sw=self._shot.sw,
+                                                    sh=self._shot.sh, kb=len(self._shot.jpeg) // 1024))
+            self._log.log("debug", "model", self._t("server.request_params", params=json.dumps(
+                {k: v for k, v in payload.items() if k != "messages"}, ensure_ascii=False)))
             try:
-                self._log.log("debug", "model", "Контекст хода: " + payload["messages"][-1]["content"][0]["text"])
+                self._log.log("debug", "model", self._t(
+                    "server.turn_context", context=payload["messages"][-1]["content"][0]["text"]))
             except Exception:
                 pass
 
@@ -1064,33 +1094,34 @@ class AgentController:
                         or "unrecognized" in detail or "extra" in detail):
                     payload.pop("stream_options", None)
                     changed = True
-                    note = "провайдер не принимает stream_options — повтор без него"
+                    note = self._t("server.retry_stream_options")
                 elif e.status == 400 and "temperature" in payload and "temperature" in detail:
                     payload.pop("temperature", None)
                     changed = True
-                    note = "модель не принимает temperature — повтор без него"
+                    note = self._t("server.retry_temperature")
                 elif e.status in (400, 422) and "reasoning" in payload and "reasoning" in detail:
                     payload.pop("reasoning", None)
                     changed = True
-                    note = "провайдер не принимает reasoning — повтор без него"
+                    note = self._t("server.retry_reasoning")
                 elif e.status in (400, 422) and payload.get("stream") and "stream" in detail:
                     payload.pop("stream", None)
                     payload.pop("stream_options", None)
                     changed = True
-                    note = "поток не поддерживается — повтор обычным запросом"
+                    note = self._t("server.retry_no_stream")
                 elif e.status in (429, 500, 502, 503, 504) and attempt < 2 and not fb:
                     self._sleep(2 + attempt * 2)
                     if self._stop.is_set():
                         return "", None, ""
-                    note = f"временная ошибка {e.status} — повтор"
+                    note = self._t("server.retry_temp_error", status=e.status)
                     changed = True
                 if not changed or fb:
                     raise
                 if self._log:
-                    self._log.log("warn", "model", f"Повтор запроса ({attempt + 2}-я попытка): {note}", detail=e.detail)
+                    self._log.log("warn", "model", self._t("server.retry_request", attempt=attempt + 2, note=note),
+                                  detail=e.detail)
         if last_err:
             raise last_err
-        raise providers.ProviderError("Не удалось получить ответ модели")
+        raise providers.ProviderError(self._t("server.no_model_answer"))
 
     def _consume_stream(self, payload: dict, turn: int, fb: list[str]) -> tuple[str, dict | None, str]:
         q: "queue.Queue" = queue.Queue()
@@ -1120,7 +1151,7 @@ class AgentController:
                 if first_at is None:
                     first_at = time.time()
                     if self._log:
-                        self._log.log("debug", "model", f"Первый токен через {first_at - started:.2f} с")
+                        self._log.log("debug", "model", self._t("server.first_token", t=f"{first_at - started:.2f}"))
                 text = ev.get("text") or ""
                 assistant_text += text
                 buffer += text
@@ -1153,18 +1184,20 @@ class AgentController:
         dt = time.time() - started
         if self._stop.is_set() and not assistant_text.strip():
             if self._log:
-                self._log.log("warn", "model", "Поток ответа прерван остановкой")
+                self._log.log("warn", "model", self._t("server.stream_aborted"))
             return assistant_text, usage, thoughts
         if self._log:
-            self._log.log("info", "model", f"Ответ получен за {dt:.1f} с: {len(assistant_text)} симв. ответа, "
-                                           f"{len(thoughts)} симв. размышлений, команд: {lines_done}")
+            self._log.log("info", "model", self._t("server.answer_stream", dt=f"{dt:.1f}",
+                                                    chars=len(assistant_text), thoughts=len(thoughts),
+                                                    cmds=lines_done))
             if assistant_text.strip():
-                self._log.log("debug", "model", "Сырой ответ модели:\n" + assistant_text.strip())
+                self._log.log("debug", "model", self._t("server.raw_answer", text=assistant_text.strip()))
         if usage:
             self._add_usage(usage, str(payload.get("model")))
             if self._log:
                 pt, ct, cached = _usage_numbers(usage)
-                self._log.log("info", "model", f"Токены: {pt} вход + {ct} выход" + (f" (кэш {cached})" if cached else ""),
+                self._log.log("info", "model", self._t("server.tokens", pt=pt, ct=ct)
+                              + (self._t("server.tokens_cached", cached=cached) if cached else ""),
                               usage=usage)
         return assistant_text, usage, thoughts
 
@@ -1186,7 +1219,7 @@ class AgentController:
             except providers.ProviderError as e:
                 q.put(("error", e))
             except Exception as e:  # noqa: BLE001
-                q.put(("error", providers.ProviderError(f"Сбой запроса: {e}")))
+                q.put(("error", providers.ProviderError(self._t("server.request_error", error=e))))
 
         threading.Thread(target=_worker, name="sky-sync", daemon=True).start()
         data: dict | None = None
@@ -1212,11 +1245,11 @@ class AgentController:
         if data is None:
             if self._stop.is_set():
                 if self._log:
-                    self._log.log("warn", "model", "Запрос прерван остановкой")
+                    self._log.log("warn", "model", self._t("server.request_aborted"))
                 return "", None, ""
             if err is not None:
                 raise err
-            raise providers.ProviderError("Не удалось получить ответ модели")
+            raise providers.ProviderError(self._t("server.no_model_answer"))
         content = data.get("content") or ""
         reasoning = data.get("reasoning") or ""
         usage = data.get("usage") or None
@@ -1230,10 +1263,10 @@ class AgentController:
                 if self._process_line(line, turn, fb):
                     lines_done += 1
         if self._log:
-            self._log.log("info", "model", f"Ответ получен за {time.time() - started:.1f} с (без потока): "
-                                           f"{len(content)} симв., команд: {lines_done}")
+            self._log.log("info", "model", self._t("server.answer_sync", dt=f"{time.time() - started:.1f}",
+                                                    chars=len(content), cmds=lines_done))
             if content.strip():
-                self._log.log("debug", "model", "Сырой ответ модели:\n" + content.strip())
+                self._log.log("debug", "model", self._t("server.raw_answer", text=content.strip()))
         if usage:
             self._add_usage(usage, str(payload.get("model")))
         return content, usage, reasoning
@@ -1265,8 +1298,8 @@ class AgentController:
                 self._set(turn=turn, stats={**self._stats, "turns": turn})
                 with self._lock:
                     self._stats["turns"] = turn
-                self._tl("turn", text=f"Ход {turn} из {max_turns}")
-                log.log("info", "agent", f"── Ход {turn} из {max_turns} ──")
+                self._tl("turn", text=self._t("server.turn_of", turn=turn, max_turns=max_turns))
+                log.log("info", "agent", self._t("server.turn_header", turn=turn, max_turns=max_turns))
 
                 w = screen.win()
                 try:
@@ -1345,24 +1378,24 @@ class AgentController:
 
             if self._stop.is_set():
                 status = "stopped"
-                log.log("warn", "agent", "Остановлено пользователем")
+                log.log("warn", "agent", self._t("server.stopped_by_user"))
             elif self._done:
                 status = "done"
-                log.log("info", "agent", "Задача выполнена: " + short(self._result or "", 400))
+                log.log("info", "agent", self._t("server.task_done", text=short(self._result or "", 400)))
             else:
                 status = "done"
                 if self._result is None:
-                    self._result = f"Достигнут лимит ходов ({max_turns}) — задача не завершена."
-                    log.log("warn", "agent", f"Достигнут лимит ходов ({max_turns})")
+                    self._result = self._t("server.turn_limit_result", max_turns=max_turns)
+                    log.log("warn", "agent", self._t("server.turn_limit", max_turns=max_turns))
                     self._tl("info", text=self._result)
         except providers.ProviderError as e:
             status = "error"
             err_msg = e.message + (f" — {short(e.detail, 200)}" if e.detail and e.detail.lower() not in e.message.lower() else "")
-            log.log("error", "model", "Ошибка обращения к модели: " + err_msg, status=e.status, detail=e.detail)
+            log.log("error", "model", self._t("server.model_error", error=err_msg), status=e.status, detail=e.detail)
             self._tl("error", text=err_msg)
         except Exception as e:  # noqa: BLE001
             status = "error"
-            err_msg = f"Внутренняя ошибка: {e}"
+            err_msg = self._t("server.internal_error", error=e)
             log.log("error", "system", err_msg, traceback=traceback.format_exc())
             self._tl("error", text=err_msg)
         finally:
@@ -1379,7 +1412,7 @@ class AgentController:
             if self._result is not None and status in ("done",):
                 result = {"ok": bool(self._done), "text": self._result}
             elif status == "stopped":
-                result = {"ok": False, "text": self._result or "Остановлено пользователем"}
+                result = {"ok": False, "text": self._result or self._t("server.stopped_by_user")}
             self._pending = None
             self._holder = None
             self.bus.emit({"type": "pending", "pending": None})
@@ -1401,8 +1434,8 @@ class AgentController:
                 (run_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
             except Exception:
                 pass
-            log.log("info", "system", f"Сессия завершена: {status}, ходов {last_turn}, действий {self._action_count}, "
-                                      f"время {elapsed:.1f} с")
+            log.log("info", "system", self._t("server.session_done", status=status, turns=last_turn,
+                                              actions=self._action_count, elapsed=f"{elapsed:.1f}"))
             # финальное событие для UI
             self.bus.emit({"type": "finished", "status": status, "result": result, "error": err_msg})
             self._thread = None
@@ -1414,7 +1447,8 @@ class AgentController:
         err_msg: str | None = None
         started = time.time()
         last_turn = 0
-        name = str(preset.get("name") or "Пресет").strip() or "Пресет"
+        name = str(preset.get("name") or self._t("server.preset_default_name")).strip() \
+            or self._t("server.preset_default_name")
         steps = [str(x).strip() for x in (preset.get("steps") or []) if str(x).strip()]
         try:
             delay_ms = max(0, min(10000, int(preset.get("delay_ms") or 0)))
@@ -1429,8 +1463,8 @@ class AgentController:
             self._monitor_pin = pm
         try:
             self._take_shot()
-            self._tl("turn", text=f"Пресет «{name}»: шагов {total}")
-            log.log("info", "agent", f"── Пресет «{name}»: шагов {total}, задержка {delay_ms} мс ──")
+            self._tl("turn", text=self._t("server.preset_tl", name=name, steps=total))
+            log.log("info", "agent", self._t("server.preset_header", name=name, steps=total, delay=delay_ms))
             try:
                 grid = preset.get("shot_size")
                 grid = (int(grid[0]), int(grid[1])) if isinstance(grid, (list, tuple)) and len(grid) == 2 else None
@@ -1439,15 +1473,15 @@ class AgentController:
             if grid:
                 cur = self._shot
                 if cur is not None and (cur.sw, cur.sh) != grid:
-                    log.log("info", "agent", f"Координаты шагов пересчитаны: сетка записи {grid[0]}×{grid[1]} → "
-                                             f"текущий скриншот {cur.sw}×{cur.sh}")
+                    log.log("info", "agent", self._t("server.preset_grid", gw=grid[0], gh=grid[1],
+                                                     sw=cur.sw, sh=cur.sh))
             for i, line in enumerate(steps):
                 if self._stop.is_set():
                     break
                 self._wait_if_paused()
                 if self._stop.is_set():
                     break
-                cmd = parse_line(line)
+                cmd = parse_line(line, self._lang())
                 if cmd is None:
                     continue
                 if cmd.name in ("done", "inspect"):
@@ -1481,20 +1515,21 @@ class AgentController:
                 bad = [e for e in new_entries if e.get("kind") == "action" and e.get("status") == "fail"]
                 if bad:
                     failed += 1
-                    log.log("warn", "agent", f"Шаг {i + 1}/{total} не выполнен: {short(line, 120)} — "
-                                             + short(str(bad[-1].get("detail") or ""), 160))
+                    log.log("warn", "agent", self._t(
+                        "server.preset_step_failed", i=i + 1, total=total, line=short(line, 120),
+                        detail=short(str(bad[-1].get("detail") or ""), 160)))
             if self._stop.is_set():
                 status = "stopped"
-                self._result = f"Пресет «{name}» остановлен"
-                log.log("warn", "agent", "Остановлено пользователем")
+                self._result = self._t("server.preset_stopped", name=name)
+                log.log("warn", "agent", self._t("server.stopped_by_user"))
             else:
                 status = "done"
                 self._done = True
                 if failed:
-                    self._result = f"Пресет «{name}» выполнен с ошибками: {failed} из {total} шаг(ов)"
+                    self._result = self._t("server.preset_done_errors", name=name, failed=failed, total=total)
                 else:
-                    self._result = f"Пресет «{name}» выполнен: шагов {total}"
-                log.log("info", "agent", "Пресет завершён: " + short(self._result, 300))
+                    self._result = self._t("server.preset_done", name=name, steps=total)
+                log.log("info", "agent", self._t("server.preset_finished", result=short(self._result, 300)))
                 self._tl("done", text=self._result, ok=(failed == 0))
             if not self._stop.is_set():
                 try:
@@ -1503,7 +1538,7 @@ class AgentController:
                     pass
         except Exception as e:  # noqa: BLE001
             status = "error"
-            err_msg = f"Ошибка выполнения пресета: {e}"
+            err_msg = self._t("server.preset_error", error=e)
             log.log("error", "system", err_msg, traceback=traceback.format_exc())
             self._tl("error", text=err_msg)
         finally:
@@ -1520,7 +1555,7 @@ class AgentController:
             if status == "done" and self._result is not None:
                 result = {"ok": failed == 0, "text": self._result}
             elif status == "stopped":
-                result = {"ok": False, "text": self._result or "Остановлено пользователем"}
+                result = {"ok": False, "text": self._result or self._t("server.stopped_by_user")}
             self._pending = None
             self._holder = None
             self.bus.emit({"type": "pending", "pending": None})
@@ -1529,7 +1564,8 @@ class AgentController:
                 finished_at=time.time(), stream_text="", thoughts="",
             )
             summary = {
-                "run_id": run_id, "status": status, "kind": "preset", "task": f"Пресет «{name}»",
+                "run_id": run_id, "status": status, "kind": "preset",
+                "task": self._t("server.preset_name", name=name),
                 "preset_id": preset.get("id"), "preset_name": name, "steps": total, "failed_steps": failed,
                 "result": result, "error": err_msg, "turns": last_turn,
                 "actions": self._action_count,
@@ -1542,8 +1578,8 @@ class AgentController:
                 (run_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
             except Exception:
                 pass
-            log.log("info", "system", f"Сессия завершена: {status}, шагов {total}, действий {self._action_count}, "
-                                      f"время {elapsed:.1f} с")
+            log.log("info", "system", self._t("server.session_done_preset", status=status, steps=total,
+                                              actions=self._action_count, elapsed=f"{elapsed:.1f}"))
             self.bus.emit({"type": "finished", "status": status, "result": result, "error": err_msg})
             self._thread = None
             log.close()

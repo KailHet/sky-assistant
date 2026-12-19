@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from . import i18n
 from .config import app_dir
 
 USER_AGENT = "SkyAgent/1.0 (Windows; OpenAI-compatible)"
@@ -35,20 +36,20 @@ class ProviderError(Exception):
 
 def _friendly(status: int, body: str) -> str:
     if status == 401:
-        return "Неверный API-ключ (401 Unauthorized)"
+        return i18n.t("server.prov_bad_key_401")
     if status == 402:
-        return "Недостаточно средств на балансе (402)"
+        return i18n.t("server.prov_insufficient_402")
     if status == 403:
-        return "Доступ запрещён (403)"
+        return i18n.t("server.prov_forbidden_403")
     if status == 404:
-        return "Не найдено: проверьте базовый URL и имя модели (404)"
+        return i18n.t("server.prov_not_found_404")
     if status == 429:
-        return "Слишком много запросов или исчерпан лимит (429). Подождите и повторите"
+        return i18n.t("server.prov_rate_limit_429")
     if status == 400:
-        return "Провайдер отклонил запрос (400)"
+        return i18n.t("server.prov_bad_request_400")
     if status and status >= 500:
-        return f"Ошибка на стороне провайдера ({status})"
-    return f"Ошибка запроса ({status})"
+        return i18n.t("server.prov_server_error", {"status": status})
+    return i18n.t("server.prov_request_error", {"status": status})
 
 
 def _headers(api_key: str, json_body: bool = False) -> dict:
@@ -87,13 +88,13 @@ def _open_json(url: str, api_key: str, timeout: float = 20.0) -> dict:
             pass
         raise ProviderError(_friendly(e.code, str(body)), status=e.code, detail=_extract_error(body))
     except urllib.error.URLError as e:
-        raise ProviderError(f"Нет связи с сервером: {e.reason}")
+        raise ProviderError(i18n.t("server.prov_no_connection", {"reason": e.reason}))
     except TimeoutError:
-        raise ProviderError("Сервер не ответил вовремя")
+        raise ProviderError(i18n.t("server.prov_timeout"))
     try:
         return json.loads(raw.decode("utf-8", errors="replace"))
     except Exception as e:
-        raise ProviderError(f"Сервер вернул не JSON: {e}")
+        raise ProviderError(i18n.t("server.prov_not_json", {"error": e}))
 
 
 # ---- список моделей ---------------------------------------------------------
@@ -200,7 +201,7 @@ def fetch_models(base_url: str, api_key: str = "", force: bool = False, timeout:
             raise
         raw = data.get("data") if isinstance(data, dict) else data
         if not isinstance(raw, list):
-            raise ProviderError("Неожиданный формат ответа /models")
+            raise ProviderError(i18n.t("server.prov_models_format"))
         models = [_model_entry(m) for m in raw if isinstance(m, dict) and _is_vision_chat(m)]
         models.sort(key=lambda x: (not x["alias"], -(x.get("created") or 0)))
         out = {
@@ -233,20 +234,21 @@ def check_key(base_url: str, api_key: str, timeout: float = 20.0) -> dict:
     """Проверить ключ. Возвращает {"ok": bool, "message": str, "status": int|None}."""
     base = (base_url or "").rstrip("/")
     if not api_key:
-        return {"ok": False, "message": "Ключ не указан", "status": None}
+        return {"ok": False, "message": i18n.t("server.prov_key_missing"), "status": None}
     try:
         data = _open_json(f"{base}/key", api_key, timeout=timeout)
         label = ""
         if isinstance(data, dict):
             d = data.get("data") if isinstance(data.get("data"), dict) else data
             label = str(d.get("label") or d.get("name") or "")
-        return {"ok": True, "message": "Ключ рабочий" + (f" ({label})" if label else ""), "status": 200}
+        return {"ok": True, "message": i18n.t("server.prov_key_ok") + (f" ({label})" if label else ""),
+                "status": 200}
     except ProviderError as e:
         if e.status == 404:
             # у провайдера нет /key — пробуем /models с ключом
             try:
                 _open_json(f"{base}/models", api_key, timeout=timeout)
-                return {"ok": True, "message": "Ключ принят (проверено через /models)", "status": 200}
+                return {"ok": True, "message": i18n.t("server.prov_key_accepted_models"), "status": 200}
             except ProviderError as e2:
                 return {"ok": False, "message": e2.message, "status": e2.status}
         return {"ok": False, "message": e.message, "status": e.status}
@@ -356,19 +358,19 @@ def chat_once(base_url: str, api_key: str, payload: dict, *, timeout: float = 18
             err_body = b""
         raise ProviderError(_friendly(e.code, str(err_body)), status=e.code, detail=_extract_error(err_body))
     except urllib.error.URLError as e:
-        raise ProviderError(f"Нет связи с сервером: {e.reason}")
+        raise ProviderError(i18n.t("server.prov_no_connection", {"reason": e.reason}))
     except TimeoutError:
-        raise ProviderError("Сервер не ответил вовремя")
+        raise ProviderError(i18n.t("server.prov_timeout"))
     except OSError as e:
-        raise ProviderError(f"Нет связи с сервером: {e}")
+        raise ProviderError(i18n.t("server.prov_no_connection", {"reason": e}))
     try:
         data = json.loads(raw.decode("utf-8", errors="replace"))
     except Exception as e:
-        raise ProviderError(f"Сервер вернул не JSON: {e}")
+        raise ProviderError(i18n.t("server.prov_not_json", {"error": e}))
     if isinstance(data, dict) and data.get("error"):
         err = data["error"]
         msg = err.get("message") if isinstance(err, dict) else str(err)
-        raise ProviderError(f"Ошибка модели: {msg}", detail=str(err))
+        raise ProviderError(i18n.t("server.prov_model_error", {"message": msg}), detail=str(err))
     content = ""
     reasoning = ""
     choices = data.get("choices") or []
@@ -405,9 +407,9 @@ def stream_chat(base_url: str, api_key: str, payload: dict, *, timeout: float = 
             raw = b""
         raise ProviderError(_friendly(e.code, str(raw)), status=e.code, detail=_extract_error(raw))
     except urllib.error.URLError as e:
-        raise ProviderError(f"Нет связи с сервером: {e.reason}")
+        raise ProviderError(i18n.t("server.prov_no_connection", {"reason": e.reason}))
     except TimeoutError:
-        raise ProviderError("Сервер не ответил вовремя")
+        raise ProviderError(i18n.t("server.prov_timeout"))
 
     if holder is not None:
         holder["response"] = resp
@@ -423,7 +425,7 @@ def stream_chat(base_url: str, api_key: str, payload: dict, *, timeout: float = 
                 if "error" in obj and obj.get("error"):
                     err = obj["error"]
                     msg = err.get("message") if isinstance(err, dict) else str(err)
-                    raise ProviderError(f"Ошибка модели: {msg}", detail=str(err))
+                    raise ProviderError(i18n.t("server.prov_model_error", {"message": msg}), detail=str(err))
                 usage = obj.get("usage")
                 if isinstance(usage, dict) and usage:
                     yield {"type": "usage", "usage": usage}

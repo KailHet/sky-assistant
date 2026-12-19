@@ -308,7 +308,7 @@ class DryRunTests(AgentTestBase):
         actions = self.timeline("action")
         self.assertEqual(actions[0]["name"], "jump")
         self.assertEqual(actions[0]["status"], "fail")
-        self.assertIn("неизвестная команда", actions[0]["detail"])
+        self.assertIn("unknown command", actions[0]["detail"])
         self.assertEqual([a["name"] for a in actions[1:]], ["move", "move"])
         ctx1 = self.calls[1]["messages"][-1]["content"][0]["text"]
         self.assertIn("invalid command", ctx1)

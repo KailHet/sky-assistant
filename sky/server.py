@@ -29,6 +29,7 @@ _SAFE = re.compile(r"^[A-Za-z0-9._\-]+$")
 class App:
     def __init__(self, cfg: Config, bus: Bus, agent: AgentController) -> None:
         self.cfg = cfg
+        i18n.set_language(i18n.ui_language(cfg))
         self.bus = bus
         self.agent = agent
         self.hotkeys: dict = {"stop": False, "pause": False}
@@ -390,6 +391,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 self._error(str(e), 400)
                 return
+            i18n.set_language(i18n.ui_language(app.cfg))
             if not app.agent.is_active():
                 app.agent._set(model=str(app.cfg.get("model")), max_turns=int(app.cfg.get("max_turns")))
             app.bus.emit({"type": "config", "config": pub})

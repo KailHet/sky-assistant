@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from . import i18n
 from .keys import parse_combo, normalize_key, is_modifier, pretty_combo, pretty_key
 
 MAX_WAIT_MS = 10000
@@ -69,27 +70,32 @@ def clean_line(line: str) -> str | None:
     return s
 
 
-def parse_line(line: str) -> Command | None:
+def _t(name: str, lang: str | None = None, **vars) -> str:
+    """Строка интерфейса на нужном языке (по умолчанию — текущий язык приложения)."""
+    return i18n.translate(lang or i18n.current_language(), name, vars or None)
+
+
+def parse_line(line: str, lang: str | None = None) -> Command | None:
     """Разобрать одну строку ответа модели. None — не команда (пусто/комментарий)."""
     s = clean_line(line)
     if s is None:
         return None
     m = _WORD.match(s)
     if not m:
-        return Command("unknown", s, error="не похоже на команду")
+        return Command("unknown", s, error=_t("server.cmd_not_a_command", lang))
     word = m.group(1).lower()
     rest = m.group(2).strip()
 
     if word == "move":
         n = _nums(rest)
         if len(n) < 2:
-            return Command(word, s, error="move требует X Y")
+            return Command(word, s, error=_t("server.cmd_move_xy", lang))
         return Command(word, s, {"x": n[0], "y": n[1]})
 
     if word == "click":
         n = _nums(rest)
         if len(n) < 2:
-            return Command(word, s, error="click требует X Y")
+            return Command(word, s, error=_t("server.cmd_click_xy", lang))
         low = rest.lower()
         button = "left"
         for b in ("right", "middle", "left"):
@@ -109,36 +115,36 @@ def parse_line(line: str) -> Command | None:
     if word == "double":
         n = _nums(rest)
         if len(n) < 2:
-            return Command(word, s, error="double требует X Y")
+            return Command(word, s, error=_t("server.cmd_double_xy", lang))
         return Command(word, s, {"x": n[0], "y": n[1], "button": "left", "count": 2})
 
     if word == "drag":
         n = _nums(rest)
         if len(n) < 4:
-            return Command(word, s, error="drag требует X1 Y1 X2 Y2")
+            return Command(word, s, error=_t("server.cmd_drag_xy", lang))
         return Command(word, s, {"x1": n[0], "y1": n[1], "x2": n[2], "y2": n[3]})
 
     if word == "scroll":
         n = _nums(rest)
         if len(n) < 4:
-            return Command(word, s, error="scroll требует X Y DX DY")
+            return Command(word, s, error=_t("server.cmd_scroll_xy", lang))
         return Command(word, s, {"x": n[0], "y": n[1], "dx": n[2], "dy": n[3]})
 
     if word == "inspect":
         n = _nums(rest)
         if len(n) < 4:
-            return Command(word, s, error="inspect требует X Y W H")
+            return Command(word, s, error=_t("server.cmd_inspect_xy", lang))
         x, y, w, h = n[0], n[1], n[2], n[3]
         if w <= 0 or h <= 0:
-            return Command(word, s, error="inspect: ширина и высота должны быть положительными")
+            return Command(word, s, error=_t("server.cmd_inspect_positive", lang))
         return Command(word, s, {"x": x, "y": y, "w": w, "h": h})
 
     if word in ("type", "say", "note", "done", "ask", "confirm", "clip", "open", "run"):
         text = _parse_quoted(rest)
         if text is None or text.strip() == "":
-            return Command(word, s, error=f"{word} требует текст в кавычках")
+            return Command(word, s, error=_t("server.cmd_requires_quoted", lang, word=word))
         if word == "type" and len(text) > MAX_TYPE_CHARS:
-            return Command(word, s, error=f"type: слишком длинный текст ({len(text)} симв., максимум {MAX_TYPE_CHARS})")
+            return Command(word, s, error=_t("server.cmd_type_too_long", lang, n=len(text), max=MAX_TYPE_CHARS))
         return Command(word, s, {"text": text})
 
     if word == "press":
@@ -146,29 +152,29 @@ def parse_line(line: str) -> Command | None:
         if len(combo) >= 2 and combo[0] == combo[-1] and combo[0] in "\"'":
             combo = combo[1:-1]
         try:
-            keys = parse_combo(combo)
+            keys = parse_combo(combo, lang)
         except ValueError as e:
-            return Command(word, s, error=f"press: {e}")
+            return Command(word, s, error=_t("server.cmd_press_error", lang, error=e))
         return Command(word, s, {"keys": keys})
 
     if word in ("hold", "release"):
         low = rest.strip().lower()
         if not low:
-            return Command(word, s, error=f"{word} требует клавишу или «mouse [left|right|middle]»")
+            return Command(word, s, error=_t("server.cmd_hold_release_arg", lang, word=word))
         if low.startswith("mouse"):
             btn = low[5:].strip() or "left"
             if btn not in ("left", "right", "middle"):
-                return Command(word, s, error=f"{word} mouse: неизвестная кнопка «{btn}»")
+                return Command(word, s, error=_t("server.cmd_unknown_button", lang, word=word, button=btn))
             return Command(word, s, {"target": "mouse", "button": btn})
         key = normalize_key(low.split()[0])
         if key is None:
-            return Command(word, s, error=f"{word}: неизвестная клавиша «{low}»")
+            return Command(word, s, error=_t("server.cmd_unknown_key", lang, word=word, key=low))
         return Command(word, s, {"target": "key", "key": key})
 
     if word == "wait":
         n = _nums(rest)
         if not n:
-            return Command(word, s, error="wait требует число миллисекунд")
+            return Command(word, s, error=_t("server.cmd_wait_ms", lang))
         ms = max(0, min(MAX_WAIT_MS, n[0]))
         return Command(word, s, {"ms": ms})
 
@@ -178,10 +184,10 @@ def parse_line(line: str) -> Command | None:
             return Command(word, s, {"index": None, "auto": True})
         n = _nums(low)
         if not n:
-            return Command(word, s, error="monitor требует номер монитора (1, 2, ...) или auto")
+            return Command(word, s, error=_t("server.cmd_monitor_arg", lang))
         return Command(word, s, {"index": n[0], "auto": False})
 
-    return Command(word, s, error=f"неизвестная команда «{word}»")
+    return Command(word, s, error=_t("server.cmd_unknown", lang, word=word))
 
 
 def short(text: str, limit: int = 80) -> str:
@@ -189,70 +195,75 @@ def short(text: str, limit: int = 80) -> str:
     return t if len(t) <= limit else t[: limit - 1].rstrip() + "…"
 
 
-_BUTTONS = {"left": "ЛКМ", "right": "ПКМ", "middle": "СКМ"}
+def _button(name: str, lang: str | None = None) -> str:
+    return _t(f"server.button_{name}", lang)
 
 
-def describe(cmd: Command) -> str:
+def describe(cmd: Command, lang: str | None = None) -> str:
     """Понятное человеку описание команды (для ленты действий)."""
     if cmd.error:
-        return f"Непонятная команда: {short(cmd.raw, 70)}"
+        return _t("server.cmd_not_a_command", lang) + ": " + short(cmd.raw, 70)
     n = cmd.name
     a = cmd.args
     if n == "move":
-        return f"Навести курсор в ({a['x']}, {a['y']})"
+        return _t("server.desc_move", lang, x=a["x"], y=a["y"])
     if n == "click":
         if a["count"] == 2 and a["button"] == "left":
-            return f"Двойной клик в ({a['x']}, {a['y']})"
+            return _t("server.desc_double_click", lang, x=a["x"], y=a["y"])
         if a["count"] == 1:
-            return f"Клик {_BUTTONS[a['button']]} в ({a['x']}, {a['y']})"
-        return f"{a['count']}× клик {_BUTTONS[a['button']]} в ({a['x']}, {a['y']})"
+            return _t("server.desc_click", lang, button=_button(a["button"], lang), x=a["x"], y=a["y"])
+        return _t("server.desc_multi_click", lang, count=a["count"], button=_button(a["button"], lang),
+                  x=a["x"], y=a["y"])
     if n == "double":
-        return f"Двойной клик в ({a['x']}, {a['y']})"
+        return _t("server.desc_double_click", lang, x=a["x"], y=a["y"])
     if n == "drag":
-        return f"Перетащить из ({a['x1']}, {a['y1']}) в ({a['x2']}, {a['y2']})"
+        return _t("server.desc_drag", lang, x1=a["x1"], y1=a["y1"], x2=a["x2"], y2=a["y2"])
     if n == "scroll":
         parts = []
         if a["dy"]:
-            parts.append(f"{'вниз' if a['dy'] > 0 else 'вверх'} на {abs(a['dy'])}")
+            parts.append(_t("server.desc_scroll_down" if a["dy"] > 0 else "server.desc_scroll_up",
+                            lang, n=abs(a["dy"])))
         if a["dx"]:
-            parts.append(f"{'вправо' if a['dx'] > 0 else 'влево'} на {abs(a['dx'])}")
-        return f"Прокрутка {' и '.join(parts) or 'без движения'} в ({a['x']}, {a['y']})"
+            parts.append(_t("server.desc_scroll_right" if a["dx"] > 0 else "server.desc_scroll_left",
+                            lang, n=abs(a["dx"])))
+        text = _t("server.desc_scroll_sep", lang).join(parts) or _t("server.desc_scroll_none", lang)
+        return _t("server.desc_scroll", lang, parts=text, x=a["x"], y=a["y"])
     if n == "type":
-        return f"Напечатать «{short(a['text'], 70)}»"
+        return _t("server.desc_type", lang, text=short(a["text"], 70))
     if n == "press":
-        return f"Нажать {pretty_combo(a['keys'])}"
+        return _t("server.desc_press", lang, combo=pretty_combo(a["keys"]))
     if n == "hold":
         if a["target"] == "mouse":
-            return f"Зажать {_BUTTONS[a['button']]} мыши"
-        return f"Зажать клавишу {pretty_key(a['key'])}"
+            return _t("server.desc_hold_mouse", lang, button=_button(a["button"], lang))
+        return _t("server.desc_hold_key", lang, key=pretty_key(a["key"]))
     if n == "release":
         if a["target"] == "mouse":
-            return f"Отпустить {_BUTTONS[a['button']]} мыши"
-        return f"Отпустить клавишу {pretty_key(a['key'])}"
+            return _t("server.desc_release_mouse", lang, button=_button(a["button"], lang))
+        return _t("server.desc_release_key", lang, key=pretty_key(a["key"]))
     if n == "wait":
-        return f"Подождать {a['ms']} мс"
+        return _t("server.desc_wait", lang, ms=a["ms"])
     if n == "inspect":
-        return f"Приблизить область ({a['x']}, {a['y']}, {a['w']}×{a['h']})"
+        return _t("server.desc_inspect", lang, x=a["x"], y=a["y"], w=a["w"], h=a["h"])
     if n == "monitor":
         if a.get("index") is None:
-            return "Показать монитор активного окна (авто)"
-        return f"Переключиться на монитор №{a['index']}"
+            return _t("server.desc_monitor_auto", lang)
+        return _t("server.desc_monitor", lang, index=a["index"])
     if n == "say":
-        return f"Сказать: «{short(a['text'], 120)}»"
+        return _t("server.desc_say", lang, text=short(a["text"], 120))
     if n == "note":
         return a["text"]
     if n == "done":
-        return f"Готово: {short(a['text'], 120)}"
+        return _t("server.desc_done", lang, text=short(a["text"], 120))
     if n == "ask":
-        return f"Вопрос пользователю: «{short(a['text'], 120)}»"
+        return _t("server.desc_ask", lang, text=short(a["text"], 120))
     if n == "confirm":
-        return f"Запросить подтверждение: «{short(a['text'], 120)}»"
+        return _t("server.desc_confirm", lang, text=short(a["text"], 120))
     if n == "clip":
-        return f"Скопировать в буфер: «{short(a['text'], 60)}»"
+        return _t("server.desc_clip", lang, text=short(a["text"], 60))
     if n == "open":
-        return f"Открыть: {short(a['text'], 80)}"
+        return _t("server.desc_open", lang, text=short(a["text"], 80))
     if n == "run":
-        return f"Выполнить команду: {short(a['text'], 90)}"
+        return _t("server.desc_run", lang, text=short(a["text"], 90))
     return cmd.raw
 
 
@@ -274,7 +285,7 @@ def kind_of(cmd: Command) -> str:
     return "unknown"
 
 
-def marker_of(cmd: Command) -> dict | None:
+def marker_of(cmd: Command, lang: str | None = None) -> dict | None:
     """Геометрическая метка на скриншоте для интерфейса (координаты в пикселях скриншота)."""
     if cmd.error:
         return None
@@ -291,21 +302,26 @@ def marker_of(cmd: Command) -> dict | None:
     if n == "inspect":
         return {"kind": "inspect", "x": a["x"], "y": a["y"], "w": a["w"], "h": a["h"]}
     if n == "type":
-        return {"kind": "chip", "text": f"Ввод: «{short(a['text'], 48)}»", "icon": "keyboard"}
+        return {"kind": "chip", "text": _t("server.marker_type", lang, text=short(a["text"], 48)),
+                "icon": "keyboard"}
     if n == "press":
-        return {"kind": "chip", "text": f"Клавиши: {pretty_combo(a['keys'])}", "icon": "keyboard"}
+        return {"kind": "chip", "text": _t("server.marker_press", lang, combo=pretty_combo(a["keys"])),
+                "icon": "keyboard"}
     if n in ("hold", "release"):
-        return {"kind": "chip", "text": describe(cmd), "icon": "keyboard"}
+        return {"kind": "chip", "text": describe(cmd, lang), "icon": "keyboard"}
     if n == "open":
-        return {"kind": "chip", "text": f"Открыть: {short(a['text'], 48)}", "icon": "open"}
+        return {"kind": "chip", "text": _t("server.desc_open", lang, text=short(a["text"], 48)),
+                "icon": "open"}
     if n == "run":
-        return {"kind": "chip", "text": f"Команда: {short(a['text'], 48)}", "icon": "shell"}
+        return {"kind": "chip", "text": _t("server.marker_command", lang, text=short(a["text"], 48)),
+                "icon": "shell"}
     if n == "clip":
-        return {"kind": "chip", "text": "Текст скопирован в буфер", "icon": "clip"}
+        return {"kind": "chip", "text": _t("server.marker_clip", lang), "icon": "clip"}
     if n == "monitor":
         if a.get("index") is None:
-            return {"kind": "chip", "text": "Монитор: авто", "icon": "zoom"}
-        return {"kind": "chip", "text": f"Монитор №{a['index']}", "icon": "zoom"}
+            return {"kind": "chip", "text": _t("server.marker_monitor_auto", lang), "icon": "zoom"}
+        return {"kind": "chip", "text": _t("server.marker_monitor", lang, index=a["index"]),
+                "icon": "zoom"}
     return None
 
 

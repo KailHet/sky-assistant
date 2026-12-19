@@ -2,10 +2,6 @@
 
 **Языки README:** Русский | [English](README.md)
 
-<img width="2555" height="1266" alt="image" src="https://github.com/user-attachments/assets/3065e1ad-d822-4528-b689-9f7fc1799507" />
-<img width="877" height="1233" alt="image" src="https://github.com/user-attachments/assets/8c8e1dec-ce89-4de5-bcff-4c3dd45c9cf3" />
-<img width="2555" height="1263" alt="image" src="https://github.com/user-attachments/assets/fa58d2ae-530f-474e-93e3-4750f684fe14" />
-
 Sky — это открытая реализация идеи OpenAI Skydive для Windows: нейросеть с «зрением»
 смотрит на скриншоты вашего экрана, сама решает, что делать, и управляет мышью и
 клавиатурой через простые текстовые команды. У программы есть веб-интерфейс: вставка

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from . import i18n
+
 # Канонические имена клавиш -> виртуальный код (VK_*)
 VK: dict[str, int] = {}
 for _ch in "abcdefghijklmnopqrstuvwxyz":
@@ -83,11 +85,11 @@ def is_modifier(key: str) -> bool:
     return key in MODIFIERS
 
 
-def parse_combo(combo: str) -> list[str]:
+def parse_combo(combo: str, lang: str | None = None) -> list[str]:
     """'ctrl+shift+t' -> ['ctrl', 'shift', 't']. Бросает ValueError на ерунде."""
     text = (combo or "").strip().strip("`").strip()
     if not text:
-        raise ValueError("пустая комбинация клавиш")
+        raise ValueError(i18n.translate(lang or i18n.current_language(), "server.key_empty_combo"))
     # «ctrl++» означает Ctrl и клавишу «+»
     if text.endswith("++"):
         parts = [p for p in text[:-2].split("+") if p.strip() != ""] + ["+"]
@@ -97,10 +99,10 @@ def parse_combo(combo: str) -> list[str]:
     for part in parts:
         p = part.strip()
         if not p:
-            raise ValueError(f"непонятная комбинация «{combo}»")
+            raise ValueError(i18n.translate(lang or i18n.current_language(), "server.key_bad_combo", {"combo": combo}))
         k = normalize_key(p)
         if k is None:
-            raise ValueError(f"неизвестная клавиша «{p}»")
+            raise ValueError(i18n.translate(lang or i18n.current_language(), "server.key_unknown", {"key": p}))
         keys.append(k)
     return keys
 

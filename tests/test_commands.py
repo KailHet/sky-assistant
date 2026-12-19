@@ -87,7 +87,7 @@ class ParseCommandTests(unittest.TestCase):
         self.bad("type")
         self.bad('type "   "')
         cmd = self.bad("type " + "x" * (MAX_TYPE_CHARS + 5))
-        self.assertIn("слишком длинный", cmd.error)
+        self.assertIn("too long", cmd.error)
 
     def test_press_combos(self):
         cmd = self.ok("press ctrl+c")
@@ -145,7 +145,7 @@ class ParseCommandTests(unittest.TestCase):
         cmd = self.ok("monitor")
         self.assertEqual(cmd.args, {"index": None, "auto": True})
         self.bad("monitor left")
-        self.assertIn("монитор", describe(self.ok("monitor 2")).lower())
+        self.assertIn("monitor", describe(self.ok("monitor 2")).lower())
         self.assertEqual(kind_of(self.ok("monitor 2")), "zoom")
         self.assertEqual(marker_of(self.ok("monitor 2"))["kind"], "chip")
 
@@ -174,13 +174,13 @@ class ParseCommandTests(unittest.TestCase):
         self.assertEqual((m["x"], m["y"]), (10, 20))
         m = marker_of(parse_line("drag 1 2 3 4"))
         self.assertEqual(m["kind"], "drag")
-        self.assertEqual(marker_of(parse_line("type \"abc\"")), {"kind": "chip", "text": "Ввод: «abc»", "icon": "keyboard"})
+        self.assertEqual(marker_of(parse_line("type \"abc\"")), {"kind": "chip", "text": 'Input: "abc"', "icon": "keyboard"})
         self.assertIsNone(marker_of(parse_line("wait 100")))
         self.assertIsNone(marker_of(parse_line("fly 1 2")))
 
     def test_describe_error_does_not_crash(self):
         cmd = parse_line("no_such_command")
-        self.assertIn("Непонятная", describe(cmd))
+        self.assertIn("not a command", describe(cmd))
 
 
 if __name__ == "__main__":

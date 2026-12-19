@@ -491,7 +491,7 @@ class AgentPresetTests(AgentTestBase):
         self.assertEqual(st["status"], "done")
         self.assertEqual(st["kind"], "preset")
         self.assertTrue(st["dry_run"])
-        self.assertEqual(st["result"], {"ok": True, "text": "Пресет «Тест» выполнен: шагов 6"})
+        self.assertEqual(st["result"], {"ok": True, "text": 'Preset "Тест" finished: 6 step(s)'})
         # модель не вызывалась вовсе
         self.assertEqual(self.calls, [])
         # реальных действий нет
@@ -550,7 +550,7 @@ class AgentPresetTests(AgentTestBase):
         st = self.agent.snapshot()["state"]
         self.assertEqual(st["status"], "done")
         self.assertFalse(st["result"]["ok"])
-        self.assertIn("с ошибками: 1 из 3", st["result"]["text"])
+        self.assertIn("with errors: 1 of 3", st["result"]["text"])
         summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual(summary["failed_steps"], 1)
         self.assertFalse(summary["result"]["ok"])
