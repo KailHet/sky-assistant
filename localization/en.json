@@ -1,0 +1,492 @@
+{
+  "meta": {
+    "code": "en",
+    "name": "English",
+    "native_name": "English"
+  },
+  "ui": {
+    "title": "Sky — AI agent for computer control",
+    "status": {
+      "idle": "Ready to start",
+      "running": "Running",
+      "paused": "Paused",
+      "waiting": "Waiting for reply",
+      "stopping": "Stopping…",
+      "done": "Done",
+      "stopped": "Stopped",
+      "error": "Error"
+    },
+    "header": {
+      "model_chip_title": "Model — click to change",
+      "model_chip_value": "Model: {model} · click to change",
+      "presets": "🎬 Presets",
+      "presets_title": "Presets (macros): recorded action sequences — run them with a button or by voice, e.g. “Sky, run the meeting preset”",
+      "settings": "⚙ Settings",
+      "settings_title": "Connection and behavior settings"
+    },
+    "banner": {
+      "key_missing": "🔑 API key is not set. Sky cannot talk to the AI model until you add a key.",
+      "insert_key": "Insert key"
+    },
+    "shot": {
+      "empty_title": "The screen that the AI model sees will appear here",
+      "empty_sub": "Describe a task below and click “Start”",
+      "alt": "Screenshot",
+      "cap_window_title": "Active window",
+      "cap_window_none": "🪟 — window not detected",
+      "unnamed": "(untitled)",
+      "cursor": "🖱 cursor: {x}, {y}",
+      "size": "🖼 screenshot: {w}×{h}",
+      "keys": "keys: {list}",
+      "mouse": "mouse buttons: {list}",
+      "held": "📌 held: {text}",
+      "legend_click": "click",
+      "legend_move": "cursor",
+      "legend_drag": "drag",
+      "legend_scroll": "scroll",
+      "legend_inspect": "zoom",
+      "legend_note": "marks — actions of the current turn (coordinates in screenshot pixels)"
+    },
+    "voice": {
+      "panel_off": "Voice is off",
+      "btn": "🎤 Voice",
+      "btn_title_off": "Listen to the microphone and react to a wake word",
+      "btn_title_on": "Voice is on — click to turn the microphone off",
+      "state_loading_title": "Loading speech recognition…",
+      "state_loading_sub": "Engine {engine}, model {model} — this takes a few seconds",
+      "state_downloading_title": "Downloading the speech recognition model… {pct}",
+      "state_downloading_sub": "Engine {engine}, model {model} · one-time ~{mb} MB — after that recognition works offline",
+      "wake_default": "sky",
+      "state_listening_title": "Listening to the microphone",
+      "state_listening_sub": "Wake words: {words}",
+      "state_listening_active": " · agent is running: “stop”, “pause”, “resume” are available",
+      "deps_hint": "Libraries for the selected speech recognition engine are not installed — run start.bat",
+      "state_awake_title": "🎙 Wake word heard — waiting for a command…",
+      "state_awake_sub": "Say what to do (or “cancel”). Waiting {timeout} s.",
+      "state_error_title": "Voice: error",
+      "state_error_sub": "failed to start listening",
+      "heard": "heard: “{text}”",
+      "stats_suffix": "wake word: {wake}, commands: {cmd}",
+      "model_status": "Speech recognition: {engine}, model {model} (~{mb} MB), runs locally — audio is never sent anywhere.",
+      "model_ready": " The model is already loaded.",
+      "model_download": " The model will be downloaded once when voice is enabled for the first time.",
+      "default_option": "Default",
+      "download_suffix": " — download ~{mb} MB",
+      "default_suffix": " (default)",
+      "no_deps_suffix": " — no libraries",
+      "system_default": "System (default)",
+      "toast_on": "Voice is on — say the wake word",
+      "toast_off": "Voice is off",
+      "toast_toggle_fail": "Failed to toggle voice: {error}",
+      "voice_subst": "Voice: inserted “{text}” into the task field"
+    },
+    "composer": {
+      "placeholder": "Describe a task for the agent… e.g. “Open Notepad and write a shopping list”",
+      "dry_run_title": "The agent only plans actions and does not touch the mouse or keyboard",
+      "pause": "⏸ Pause",
+      "resume": "▶ Resume",
+      "stop": "⏹ Stop",
+      "start": "▶ Start"
+    },
+    "hotkeys": {
+      "stop_desc": "{combo} — emergency stop",
+      "pause_desc": "{combo} — pause/resume",
+      "unavailable": "Hotkeys are unavailable (captured by another program)",
+      "stop_short": "{combo} — stop",
+      "pause_short": "{combo} — pause",
+      "unavailable_short": "hotkeys unavailable"
+    },
+    "stats": {
+      "turns": "Turn",
+      "actions": "Actions",
+      "tokens": "Tokens",
+      "tokens_title": "Tokens: input + output",
+      "cost": "Cost",
+      "cost_title": "Estimated cost based on provider prices",
+      "time": "Time"
+    },
+    "right": {
+      "heading": "What the AI model is doing",
+      "turn": "Turn {n}",
+      "thoughts": "💭 Model thoughts",
+      "expand": "expand",
+      "collapse": "collapse",
+      "stream": "📡 Model output (commands)",
+      "empty_title": "Nothing is happening yet.",
+      "empty_sub": "After you start, a clear feed will appear here: what the AI model saw, thought, and did.",
+      "chars": "{n} chars",
+      "zoom_alt": "zoom"
+    },
+    "timeline": {
+      "turn": "Turn {n}",
+      "done_title": "✅ Task completed",
+      "ask_title": "❓ Question to the user",
+      "confirm_title": "⚠️ Confirmation required",
+      "st_waiting": "waiting for reply",
+      "st_answered": "answered",
+      "st_allowed": "allowed",
+      "st_denied": "denied",
+      "st_cancelled": "cancelled"
+    },
+    "action_status": {
+      "running": "running",
+      "ok": "done",
+      "fail": "error",
+      "dry": "dry-run",
+      "blocked": "blocked",
+      "cancelled": "cancelled"
+    },
+    "cat": {
+      "action": "Actions",
+      "model": "Model",
+      "agent": "Agent",
+      "screen": "Screen",
+      "exec": "Execution",
+      "user": "User",
+      "system": "System"
+    },
+    "pending": {
+      "ask_head": "❓ The agent asks you",
+      "answer_placeholder": "Type your answer…",
+      "answer_btn": "Answer",
+      "answer_hint": "Enter — send the answer. The agent is waiting for it to continue.",
+      "confirm_head": "⚠️ The agent asks for confirmation",
+      "allow": "✅ Allow",
+      "deny": "⛔ Deny"
+    },
+    "logs": {
+      "heading": "Detailed logs",
+      "toggle_title": "Collapse/expand logs",
+      "filter_all": "All",
+      "filter_action": "Actions",
+      "filter_model": "Model",
+      "filter_agent": "Agent",
+      "filter_screen": "Screen",
+      "filter_exec": "Execution",
+      "filter_user": "User",
+      "filter_error": "Errors",
+      "search_placeholder": "Search logs…",
+      "run_title": "Which run's log to show",
+      "run_current": "Current session",
+      "download_title": "Download the log as JSONL",
+      "clear_title": "Clear the panel (the log file is kept)",
+      "clear": "Clear",
+      "count_shown": "showing {shown} of {total}",
+      "count_entries": "{n} entries",
+      "loading": "loading…",
+      "cleared": "panel cleared (log file kept)",
+      "more_title": "Show details",
+      "load_error": "Failed to load the log: {error}",
+      "saved": "Log saved: {name}"
+    },
+    "settings": {
+      "title": "⚙ Settings",
+      "close_title": "Close",
+      "connection": "Connection",
+      "base_url": "API base URL",
+      "api_key": "API key",
+      "key_saved": "· key saved",
+      "key_not_set": "· key not set",
+      "key_placeholder_empty": "Paste the key (e.g. sk-…)",
+      "key_placeholder_saved": "Key saved ({hint}). Paste a new one to replace it",
+      "show_key_title": "Show/hide",
+      "check_key": "Check key",
+      "key_hint_html": "The key is stored only on this computer in <code id=\"cfgPathHint\">{path}</code> and is never sent back to the web UI in full. <a href=\"https://routerai.ru\" target=\"_blank\" rel=\"noopener\">Get a key at routerai.ru →</a>",
+      "model": "Model",
+      "model_search_placeholder": "Search by name or id…",
+      "models_refresh": "⟳ Refresh list",
+      "models_refresh_title": "Reload the model list",
+      "model_manual": "Or type a model id manually",
+      "behavior": "Behavior",
+      "temperature_html": "Temperature <small class=\"muted\">(0–1.5; not all models)</small>",
+      "max_turns": "Max turns",
+      "max_actions": "Actions per turn",
+      "settle": "Pause after actions, ms",
+      "shot_side": "Max screenshot side, px",
+      "jpeg_quality": "JPEG quality",
+      "history": "Remember turns",
+      "reply_lang": "Agent reply language",
+      "reply_lang_auto": "Auto (match the task)",
+      "reply_lang_ru": "Russian",
+      "reply_lang_en": "English",
+      "capture_mode": "Screen capture (multiple monitors)",
+      "capture_monitor": "Active monitor — exact coordinates",
+      "capture_desktop": "Whole desktop (all monitors)",
+      "reasoning_mode": "Model reasoning (save tokens)",
+      "reasoning_auto": "As the model decides (default)",
+      "reasoning_off": "Disable — shorter and cheaper",
+      "confirm_shell_html": "Ask for confirmation before running <code>run \"…\"</code> commands in cmd.exe",
+      "tts": "Speak the agent's messages (say / done) aloud via the browser",
+      "voice_section": "Voice control (microphone)",
+      "voice_engine": "Speech recognition engine",
+      "voice_model": "Recognition model",
+      "voice_hint": "✅ means the model is loaded. The default engine is tinyasr: the fastest and lightest, and it understands “Steam”, “Discord” and other names. vosk does not understand “Steam”, “Discord” and other names. faster-whisper and whisper.cpp understand normal speech and English names. Whisper engines work with pauses after a phrase, so say the whole phrase and make a short pause; tinyasr recognizes in streaming mode like Vosk, but more accurately.",
+      "voice_wake": "Wake words (comma-separated)",
+      "voice_wake_placeholder": "sky, hey sky",
+      "voice_wake_hint": "Say the wake word — Sky will beep and wait for a command. You can also say it in one phrase: “Sky, open Notepad”. While the agent is running, voice commands “Sky, stop”, “Sky, pause”, “Sky, resume” are available.",
+      "microphone": "Microphone",
+      "microphone_refresh_title": "Refresh the microphone list",
+      "voice_timeout": "Wait for a command after the wake word, s",
+      "voice_autostart": "Immediately start a task heard by voice (otherwise only insert the text into the task field)",
+      "language": "Interface language",
+      "lang_auto": "Auto (system language)",
+      "lang_hint": "Localization files are in the localization/ folder — copy en.json to add a new language.",
+      "save": "Save",
+      "cancel": "Cancel",
+      "saving": "Saving…",
+      "saved": "Settings saved",
+      "save_fail": "Failed to save: {error}",
+      "checking": "Checking…",
+      "model_none": "No model selected",
+      "model_selected_html": "Selected: <b>{name}</b> <code>{id}</code>",
+      "model_meta": " · context {ctx} · price per 1M tokens: {prompt} → {completion}",
+      "model_no_temperature": " · no temperature",
+      "models_loading": "Loading the model list…",
+      "loading": "Loading…",
+      "models_info": "Vision models: {n} of {total} total · list from {time}",
+      "models_cached": " (cached)",
+      "models_info_fail": "Failed to load the list: {error} — you can type a model id manually.",
+      "models_unavailable": "List unavailable",
+      "models_nothing_found": "Nothing found",
+      "models_empty": "The model list is empty",
+      "model_alias": "alias",
+      "model_context": "context {ctx}",
+      "models_more": "…and {n} more — refine your search"
+    },
+    "presets": {
+      "title": "🎬 Presets (macros)",
+      "close_title": "Close",
+      "new": "＋ New preset",
+      "from_last": "💾 Save from last run",
+      "from_last_title": "Take the commands the agent executed in the last run",
+      "editor_title_default": "Preset",
+      "name": "Name",
+      "name_placeholder": "e.g. Morning meeting",
+      "delay": "Delay between steps, ms",
+      "aliases": "Voice aliases (comma-separated)",
+      "aliases_placeholder": "meeting, standup, daily call",
+      "aliases_hint": "This way you can call the preset by voice: “Sky, run the standup” or “Sky, run the meeting”.",
+      "description": "Description",
+      "description_placeholder": "What the preset does",
+      "instruction": "🤖 AI instruction (optional)",
+      "instruction_placeholder": "e.g.: Open mail.example.com in the browser, log in with login mymail@example.com and password 123456 and show the inbox",
+      "instruction_hint_html": "If the instruction is filled in, the preset is executed by the <b>AI model</b>: it will open what is needed, log in with the login/password and do what is said (an API key is required, tokens are spent; the steps below are not executed in this case). If the field is empty, the preset works as usual, step by step, without the AI model and without an API key.",
+      "monitor": "Monitor on which the preset was recorded",
+      "monitor_auto": "Auto — follow the active window",
+      "monitor_hint": "The preset always captures the selected monitor — even if the active window is on another screen, clicks will not go to the wrong place. Coordinates in the steps are pixels of that monitor's screenshot; if the screenshot size differs, they are recalculated automatically.",
+      "action_label": "Action from the list — insert into steps",
+      "action_choose": "— choose an action —",
+      "insert_action": "＋ Insert into steps",
+      "insert_action_title": "Insert the command template into the steps",
+      "action_hint_default": "Choose an action from the list — we will show a syntax hint; the “＋ Insert” button adds the template to the steps.",
+      "steps_label": "Steps — the same commands the agent writes (one per line)",
+      "steps_placeholder": "open \"C:\\Program Files\\Example\\browser.exe\"\nwait 2000\nclick 120 340\ntype \"https://example.com/…\"\npress Enter",
+      "steps_hint_html": "Commands: <code>click X Y</code>, <code>double X Y</code>, <code>type \"text\"</code>, <code>press Ctrl+V</code>, <code>wait 500</code>, <code>open \"path or link\"</code>, <code>run \"command\"</code>, <code>monitor 2</code>, <code>scroll X Y DX DY</code>. The full list with hints is in the “Action from the list” dropdown above. Lines starting with <code>#</code> are comments. A preset without an instruction runs without the AI model, spends no tokens and needs no API key.",
+      "pick": "🎯 Pick coordinates from the screen",
+      "pick_note": "A monitor screenshot will open: click the desired spot — the coordinates will be added to the steps.",
+      "picker_screenshot": "Monitor screenshot",
+      "picker_refresh": "⟳ Refresh",
+      "picker_refresh_title": "Take a new screenshot",
+      "picker_close_title": "Close the picker",
+      "picker_img_alt": "monitor screenshot",
+      "picker_coords_initial": "Click the image — the point will become the step coordinates",
+      "picker_add_right": "＋ right click",
+      "picker_hint": "Clicking the image places a point. If a line is selected in the steps, the new point replaces it (handy to overwrite an outdated click); otherwise the step is appended.",
+      "save": "💾 Save preset",
+      "cancel": "Cancel",
+      "close": "Close",
+      "foot_hint": "Say by voice: “Sky, run the meeting preset” — or click “▶ Start”.",
+      "empty": "No presets yet. Complete a task with the agent and click “💾 Save from last run” — or create a preset manually.",
+      "badge_ai_steps": "AI instruction + {n} step(s)",
+      "badge_ai": "AI instruction",
+      "badge_steps": "{n} step(s)",
+      "voice_aliases": "Voice: {aliases}",
+      "monitor_value": "Monitor: #{n}",
+      "monitor_auto_short": "Monitor: auto",
+      "instruction_row": "🤖 AI instruction: {text}",
+      "show_steps": "Show steps",
+      "run": "▶ Run",
+      "run_title_ai": "Run via the AI model",
+      "run_title": "Run preset",
+      "edit_title": "Edit",
+      "delete_title": "Delete",
+      "total": "Total: {n}",
+      "toast_running": "The agent is already running — stop the current run first",
+      "toast_started": "▶ Preset “{name}” started",
+      "toast_start_fail": "Failed to start the preset: {error}",
+      "editor_title_edit": "✎ Preset “{name}”",
+      "editor_title_new": "＋ New preset",
+      "toast_no_last": "The last run has no executed actions — first complete a task with the agent",
+      "editor_title_from_last": "＋ New preset from the last run ({n} step(s))",
+      "toast_need_name": "Enter a preset name",
+      "toast_need_steps": "Add preset steps or fill in the AI instruction",
+      "toast_saved": "Preset “{name}” saved",
+      "toast_save_fail": "Failed to save the preset: {error}",
+      "confirm_delete": "Delete preset “{name}”?",
+      "toast_deleted": "Preset deleted",
+      "toast_delete_fail": "Failed to delete: {error}",
+      "toast_load_fail": "Failed to load presets: {error}",
+      "step_replaced": "Step replaced",
+      "step_added": "Step added",
+      "toast_step": "{what}: {line}",
+      "toast_choose_action": "Choose an action from the list first",
+      "monitor_option": "Monitor #{n} — {w}×{h}",
+      "monitor_primary": " (primary)",
+      "default_group": "Misc"
+    },
+    "picker": {
+      "screenshot_making": "Taking a screenshot…",
+      "coords": "x = {x}, y = {y} (grid {w}×{h})",
+      "shot_fail": "Failed to get a screenshot: {error}",
+      "monitor_label": "monitor #{n}",
+      "desktop_label": "desktop",
+      "info": "Screenshot: {target}, {w}×{h} px.",
+      "info_same": " Step coordinates are in the same {w}×{h} grid.",
+      "info_rescale": " Step coordinates are recalculated to the preset {w}×{h} grid."
+    },
+    "toasts": {
+      "network_error": "Request error ({status})",
+      "task_required": "Describe a task for the agent",
+      "key_required": "First insert an API key in the settings",
+      "started_dry": "Started in dry-run mode",
+      "started": "Agent started",
+      "start_fail": "Failed to start: {error}",
+      "task_done": "✅ Task completed",
+      "finished": "Finished: {text}",
+      "stopped": "⏹ Stopped by the user",
+      "error": "⛔ Error: {error}"
+    }
+  },
+  "voice_engines": {
+    "tinyasr": "TinyASR (Telegram) — 32 MB, streaming recognition, understands Steam/Discord (RU/EN/UK)",
+    "vosk": "Vosk — fast and lightweight (Russian vocabulary; poor with Steam/Discord)",
+    "faster-whisper": "faster-whisper — Whisper on GPU/CPU (understands Steam, Discord, etc.)",
+    "whisper.cpp": "whisper.cpp — Whisper without Python dependencies (CPU)"
+  },
+  "voice_models": {
+    "tinyasr": {
+      "en-ru-uk": "en-ru-uk — 32 MB, Russian/English/Ukrainian, recommended",
+      "en-es-it-pt": "en-es-it-pt — 31 MB, English/Spanish/Italian/Portuguese",
+      "fr-de": "fr-de — 31 MB, French/German",
+      "tr-az": "tr-az — 30 MB, Turkish/Azerbaijani",
+      "ar": "ar — 30 MB, Arabic",
+      "en-fa": "en-fa — 29 MB, English/Persian",
+      "en-km": "en-km — 29 MB, English/Khmer",
+      "hi-mr-ur": "hi-mr-ur — 30 MB, Hindi/Marathi/Urdu",
+      "id-ms": "id-ms — 30 MB, Indonesian/Malay",
+      "uz": "uz — 33 MB, Uzbek",
+      "zh": "zh — 36 MB, Chinese"
+    },
+    "vosk": {
+      "vosk-model-small-ru-0.22": "vosk-model-small-ru-0.22 — 46 MB, very fast",
+      "vosk-model-ru-0.42": "vosk-model-ru-0.42 — 1.8 GB, more accurate Russian"
+    },
+    "faster-whisper": {
+      "tiny": "tiny — 75 MB, fastest",
+      "base": "base — 145 MB",
+      "small": "small — 480 MB, balanced for CPU",
+      "medium": "medium — 1.5 GB",
+      "large-v3-turbo": "large-v3-turbo — 1.6 GB, best quality on GPU",
+      "large-v3": "large-v3 — 3.1 GB, maximum quality"
+    },
+    "whisper.cpp": {
+      "ggml-tiny.bin": "ggml-tiny.bin — 74 MB, fastest",
+      "ggml-base.bin": "ggml-base.bin — 141 MB",
+      "ggml-small.bin": "ggml-small.bin — 465 MB, balanced",
+      "ggml-medium-q5_0.bin": "ggml-medium-q5_0.bin — 514 MB",
+      "ggml-large-v3-turbo-q5_0.bin": "ggml-large-v3-turbo-q5_0.bin — 547 MB, recommended",
+      "ggml-large-v3-q5_0.bin": "ggml-large-v3-q5_0.bin — 1.0 GB, maximum"
+    }
+  },
+  "actions": {
+    "groups": {
+      "mouse": "Mouse",
+      "keyboard": "Keyboard & text",
+      "apps": "Windows & apps",
+      "misc": "Misc",
+      "internal": "Internal (for AI)"
+    },
+    "items": {
+      "click": {
+        "title": "Mouse click",
+        "hint": "click X Y [left|right|middle] [N] — click at X Y. The button and click count are optional: click 100 200 right — right click, click 100 200 left 2 — double click."
+      },
+      "double": {
+        "title": "Double click",
+        "hint": "double X Y — double left click at X Y."
+      },
+      "move": {
+        "title": "Move cursor",
+        "hint": "move X Y — move the cursor to X Y without clicking."
+      },
+      "drag": {
+        "title": "Drag",
+        "hint": "drag X1 Y1 X2 Y2 — press the mouse button at the first point, drag and release at the second."
+      },
+      "scroll": {
+        "title": "Scroll wheel",
+        "hint": "scroll X Y DX DY — scroll the wheel at X Y. DY<0 — down, DY>0 — up; DX — horizontally."
+      },
+      "type": {
+        "title": "Type text",
+        "hint": "type \"text\" — type text from the keyboard (Cyrillic is supported too)."
+      },
+      "press": {
+        "title": "Press a key or combination",
+        "hint": "press Enter, press Esc, press Ctrl+V, press Alt+Tab — press a key or key combination."
+      },
+      "clip": {
+        "title": "Copy text to clipboard",
+        "hint": "clip \"text\" — put text into the clipboard (then press Ctrl+V to paste)."
+      },
+      "hold": {
+        "title": "Hold a key or mouse button",
+        "hint": "hold Ctrl or hold mouse left — press and hold until the release command."
+      },
+      "release": {
+        "title": "Release a key or mouse button",
+        "hint": "release Ctrl or release mouse left — release what was held."
+      },
+      "open": {
+        "title": "Open a link or file",
+        "hint": "open \"path or link\" — open a file, a program or a website with the default application."
+      },
+      "run": {
+        "title": "Run a Windows command",
+        "hint": "run \"command\" — run a command via cmd.exe (for example, run \"notepad.exe\" or run \"start calc\")."
+      },
+      "monitor": {
+        "title": "Capture another monitor",
+        "hint": "monitor N — switch the monitor for the following steps (N — monitor number); monitor auto — return to the active window's monitor."
+      },
+      "wait": {
+        "title": "Pause",
+        "hint": "wait 500 — wait 500 milliseconds (from 0 to 10000)."
+      },
+      "say": {
+        "title": "Say aloud",
+        "hint": "say \"text\" — speak the phrase (if reply speech is enabled)."
+      },
+      "ask": {
+        "title": "Ask the user",
+        "hint": "ask \"question\" — ask a question and wait for an answer in the Sky window."
+      },
+      "confirm": {
+        "title": "Ask for confirmation",
+        "hint": "confirm \"question\" — ask for confirmation (yes/no); if the answer is “no”, the preset stops."
+      },
+      "note": {
+        "title": "Note in the log",
+        "hint": "note \"text\" — write a note to the run log."
+      },
+      "inspect": {
+        "title": "Zoom into a screen area",
+        "hint": "inspect X Y W H — an internal AI command (zoom a screenshot area); usually not needed in a preset."
+      },
+      "done": {
+        "title": "Finish with a summary",
+        "hint": "done \"summary\" — an internal AI command (finish the work); usually not needed in a preset."
+      }
+    }
+  }
+}

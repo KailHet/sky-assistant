@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sky — AI agent for computer control</title>
+  <link rel="icon" href="/favicon.ico" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <circle cx="16" cy="16" r="15" fill="none" stroke="#4f9cff" stroke-width="2"/>
+        <path d="M4 17 Q16 4 28 17" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round"/>
+        <path d="M9 18 Q16 9 23 18" fill="none" stroke="#a78bfa" stroke-width="2" stroke-linecap="round"/>
+        <circle cx="16" cy="21.5" r="2.6" fill="#34d399"/>
+      </svg>
+      <span class="brand-name">Sky</span>
+      <span class="ver" id="verLabel"></span>
+    </div>
+    <div class="status-pill" id="statusPill" data-status="idle"><span class="dot"></span><span id="statusText" data-i18n="ui.status.idle">Ready to start</span></div>
+    <div class="stats" id="statsBar"></div>
+    <div class="spacer"></div>
+    <button class="chip" id="modelChip" title="Model — click to change" data-i18n-title="ui.header.model_chip_title">
+      <span class="chip-icon">🧠</span><span id="modelChipText">…</span>
+    </button>
+    <button class="btn ghost" id="btnPresets" title="Presets (macros): recorded action sequences — run them with a button or by voice" data-i18n="ui.header.presets" data-i18n-title="ui.header.presets_title">🎬 Presets</button>
+    <button class="btn ghost" id="btnSettings" title="Connection and behavior settings" data-i18n="ui.header.settings" data-i18n-title="ui.header.settings_title">⚙ Settings</button>
+  </header>
+
+  <div class="banner hidden" id="keyBanner">
+    <span data-i18n="ui.banner.key_missing">🔑 API key is not set. Sky cannot talk to the AI model until you add a key.</span>
+    <button class="btn primary small" id="bannerSettings" data-i18n="ui.banner.insert_key">Insert key</button>
+  </div>
+
+  <main class="layout">
+    <!-- LEFT COLUMN: screen + controls -->
+    <section class="panel left">
+      <div class="shot-wrap" id="shotWrap">
+        <div class="shot-empty" id="shotEmpty">
+          <div class="shot-empty-icon">🖥️</div>
+          <div data-i18n="ui.shot.empty_title">The screen that the AI model sees will appear here</div>
+          <div class="muted small" data-i18n="ui.shot.empty_sub">Describe a task below and click “Start”</div>
+        </div>
+        <div class="shot-inner" id="shotInner">
+          <img id="shotImg" alt="Screenshot" data-i18n-alt="ui.shot.alt" draggable="false">
+          <svg id="overlay" class="overlay" preserveAspectRatio="none" aria-hidden="true"></svg>
+          <div class="shot-flash" id="shotFlash"></div>
+        </div>
+      </div>
+      <div class="shot-caption" id="shotCaption">
+        <span class="cap-item" id="capWindow" title="Active window" data-i18n-title="ui.shot.cap_window_title" data-i18n="ui.shot.cap_window_none">🪟 — window not detected</span>
+        <span class="cap-item" id="capCursor"></span>
+        <span class="cap-item" id="capSize"></span>
+        <span class="cap-item cap-held" id="capHeld"></span>
+      </div>
+      <div class="legend" id="legend">
+        <span class="lg"><i class="mk mk-click"></i><span data-i18n="ui.shot.legend_click">click</span></span>
+        <span class="lg"><i class="mk mk-move"></i><span data-i18n="ui.shot.legend_move">cursor</span></span>
+        <span class="lg"><i class="mk mk-drag"></i><span data-i18n="ui.shot.legend_drag">drag</span></span>
+        <span class="lg"><i class="mk mk-scroll"></i><span data-i18n="ui.shot.legend_scroll">scroll</span></span>
+        <span class="lg"><i class="mk mk-inspect"></i><span data-i18n="ui.shot.legend_inspect">zoom</span></span>
+        <span class="lg muted" data-i18n="ui.shot.legend_note">marks — actions of the current turn (coordinates in screenshot pixels)</span>
+      </div>
+
+      <div class="voice-bar hidden" id="voiceBar">
+        <span class="voice-mic" id="voiceMic">🎤</span>
+        <div class="voice-info">
+          <div class="voice-title" id="voiceTitle" data-i18n="ui.voice.panel_off">Voice is off</div>
+          <div class="voice-sub" id="voiceSub"></div>
+          <div class="voice-progress hidden" id="voiceProgress"><div class="voice-progress-fill" id="voiceProgressFill"></div></div>
+        </div>
+        <div class="voice-heard" id="voiceHeard"></div>
+      </div>
+
+      <div class="composer">
+        <textarea id="taskInput" rows="2" placeholder="Describe a task for the agent… e.g. “Open Notepad and write a shopping list”" data-i18n-placeholder="ui.composer.placeholder"></textarea>
+        <div class="composer-row">
+          <button class="btn ghost voice-toggle" id="btnVoice" type="button" data-state="off" title="Listen to the microphone and react to a wake word" data-i18n-title="ui.voice.btn_title_off"><span class="voice-dot"></span><span data-i18n="ui.voice.btn">🎤 Voice</span></button>
+          <label class="check" title="The agent only plans actions and does not touch the mouse or keyboard" data-i18n-title="ui.composer.dry_run_title">
+            <input type="checkbox" id="dryRun"><span>Dry-run</span>
+          </label>
+          <span class="hint-inline" id="hotkeyHint">F12 — stop · Ctrl+Alt+P — pause</span>
+          <div class="spacer"></div>
+          <button class="btn" id="btnPause" disabled data-i18n="ui.composer.pause">⏸ Pause</button>
+          <button class="btn danger" id="btnStop" disabled data-i18n="ui.composer.stop">⏹ Stop</button>
+          <button class="btn primary" id="btnStart" data-i18n="ui.composer.start">▶ Start</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT COLUMN: what the AI model is doing -->
+    <section class="panel right">
+      <div class="panel-head">
+        <h2 data-i18n="ui.right.heading">What the AI model is doing</h2>
+        <span class="badge" id="turnBadge">Turn 0</span>
+      </div>
+
+      <div class="thoughts" id="thoughtsBox">
+        <div class="thoughts-head" id="thoughtsHead">
+          <span data-i18n="ui.right.thoughts">💭 Model thoughts</span>
+          <span class="muted small" id="thoughtsInfo"></span>
+          <span class="toggle" id="thoughtsToggle" data-i18n="ui.right.expand">expand</span>
+        </div>
+        <div class="thoughts-text" id="thoughtsText"></div>
+      </div>
+
+      <div class="stream-box" id="streamBox">
+        <div class="stream-head">
+          <span data-i18n="ui.right.stream">📡 Model output (commands)</span>
+          <span class="muted small" id="streamInfo"></span>
+        </div>
+        <pre id="streamText"></pre>
+      </div>
+
+      <div class="pending hidden" id="pendingBox"></div>
+
+      <div class="timeline" id="timeline">
+        <div class="tl-empty" id="tlEmpty">
+          <div data-i18n="ui.right.empty_title">Nothing is happening yet.</div>
+          <div class="muted small" data-i18n="ui.right.empty_sub">After you start, a clear feed will appear here: what the AI model saw, thought, and did.</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- LOGS -->
+  <section class="panel logs" id="logsPanel">
+    <div class="logs-head">
+      <button class="btn ghost small" id="btnLogsToggle" title="Collapse/expand logs" data-i18n-title="ui.logs.toggle_title">▾</button>
+      <h2 data-i18n="ui.logs.heading">Detailed logs</h2>
+      <div class="log-filters" id="logFilters">
+        <button class="fchip active" data-filter="all" data-i18n="ui.logs.filter_all">All</button>
+        <button class="fchip" data-filter="action" data-i18n="ui.logs.filter_action">Actions</button>
+        <button class="fchip" data-filter="model" data-i18n="ui.logs.filter_model">Model</button>
+        <button class="fchip" data-filter="agent" data-i18n="ui.logs.filter_agent">Agent</button>
+        <button class="fchip" data-filter="screen" data-i18n="ui.logs.filter_screen">Screen</button>
+        <button class="fchip" data-filter="exec" data-i18n="ui.logs.filter_exec">Execution</button>
+        <button class="fchip" data-filter="user" data-i18n="ui.logs.filter_user">User</button>
+        <button class="fchip" data-filter="error" data-i18n="ui.logs.filter_error">Errors</button>
+      </div>
+      <input type="search" id="logSearch" placeholder="Search logs…" data-i18n-placeholder="ui.logs.search_placeholder">
+      <select id="runSelect" title="Which run's log to show" data-i18n-title="ui.logs.run_title"><option value="current" data-i18n="ui.logs.run_current">Current session</option></select>
+      <button class="btn ghost small" id="btnLogDownload" title="Download the log as JSONL" data-i18n-title="ui.logs.download_title">⬇ .jsonl</button>
+      <button class="btn ghost small" id="btnLogClear" title="Clear the panel (the log file is kept)" data-i18n-title="ui.logs.clear_title" data-i18n="ui.logs.clear">Clear</button>
+      <span class="muted small" id="logCount"></span>
+    </div>
+    <div class="log-list" id="logList"></div>
+  </section>
+
+  <!-- SETTINGS MODAL -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="modal-head">
+        <h2 id="settingsTitle" data-i18n="ui.settings.title">⚙ Settings</h2>
+        <button class="btn ghost small" id="btnSettingsClose" title="Close" data-i18n-title="ui.settings.close_title">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-section">
+          <h3 data-i18n="ui.settings.connection">Connection</h3>
+          <label class="field">
+            <span data-i18n="ui.settings.base_url">API base URL</span>
+            <input type="text" id="cfgBaseUrl" placeholder="https://routerai.ru/api/v1" spellcheck="false">
+          </label>
+          <label class="field">
+            <span><span data-i18n="ui.settings.api_key">API key</span> <span class="muted small" id="keyStatusHint"></span></span>
+            <div class="key-row">
+              <input type="password" id="cfgApiKey" placeholder="Paste the key (e.g. sk-…)" data-i18n-placeholder="ui.settings.key_placeholder_empty" autocomplete="off" spellcheck="false">
+              <button class="btn small" id="btnShowKey" type="button" title="Show/hide" data-i18n-title="ui.settings.show_key_title">👁</button>
+              <button class="btn small" id="btnCheckKey" type="button" data-i18n="ui.settings.check_key">Check key</button>
+            </div>
+            <span class="field-hint" id="keyCheckResult"></span>
+            <span class="field-hint" data-i18n-html="ui.settings.key_hint_html">The key is stored only on this computer in <code id="cfgPathHint">%USERPROFILE%\.sky\config.json</code> and is never sent back to the web UI in full. <a href="https://routerai.ru" target="_blank" rel="noopener">Get a key at routerai.ru →</a></span>
+          </label>
+        </div>
+
+        <div class="form-section">
+          <h3 data-i18n="ui.settings.model">Model</h3>
+          <div class="model-row">
+            <input type="search" id="modelSearch" placeholder="Search by name or id…" data-i18n-placeholder="ui.settings.model_search_placeholder">
+            <button class="btn small" id="btnModelsRefresh" type="button" title="Reload the model list" data-i18n-title="ui.settings.models_refresh_title" data-i18n="ui.settings.models_refresh">⟳ Refresh list</button>
+          </div>
+          <div class="model-current" id="modelCurrent"></div>
+          <div class="model-list" id="modelList"></div>
+          <label class="field compact">
+            <span data-i18n="ui.settings.model_manual">Or type a model id manually</span>
+            <input type="text" id="cfgModelManual" placeholder="e.g. ~openai/gpt-latest" spellcheck="false">
+          </label>
+          <div class="field-hint" id="modelListInfo"></div>
+        </div>
+
+        <div class="form-section">
+          <h3 data-i18n="ui.settings.behavior">Behavior</h3>
+          <div class="grid2">
+            <label class="field compact"><span data-i18n-html="ui.settings.temperature_html">Temperature <small class="muted">(0–1.5; not all models)</small></span>
+              <input type="number" id="cfgTemperature" step="0.05" min="0" max="1.5"></label>
+            <label class="field compact"><span data-i18n="ui.settings.max_turns">Max turns</span>
+              <input type="number" id="cfgMaxTurns" step="1" min="1" max="200"></label>
+            <label class="field compact"><span data-i18n="ui.settings.max_actions">Actions per turn</span>
+              <input type="number" id="cfgMaxActions" step="1" min="1" max="20"></label>
+            <label class="field compact"><span data-i18n="ui.settings.settle">Pause after actions, ms</span>
+              <input type="number" id="cfgSettle" step="50" min="0" max="5000"></label>
+            <label class="field compact"><span data-i18n="ui.settings.shot_side">Max screenshot side, px</span>
+              <input type="number" id="cfgShotSide" step="50" min="600" max="2560"></label>
+            <label class="field compact"><span data-i18n="ui.settings.jpeg_quality">JPEG quality</span>
+              <input type="number" id="cfgJpegQuality" step="1" min="40" max="95"></label>
+            <label class="field compact"><span data-i18n="ui.settings.history">Remember turns</span>
+              <input type="number" id="cfgHistory" step="1" min="0" max="12"></label>
+            <label class="field compact"><span data-i18n="ui.settings.reply_lang">Agent reply language</span>
+              <select id="cfgLang">
+                <option value="auto" data-i18n="ui.settings.reply_lang_auto">Auto (match the task)</option>
+                <option value="ru" data-i18n="ui.settings.reply_lang_ru">Russian</option>
+                <option value="en" data-i18n="ui.settings.reply_lang_en">English</option>
+              </select></label>
+            <label class="field compact"><span data-i18n="ui.settings.capture_mode">Screen capture (multiple monitors)</span>
+              <select id="cfgCaptureMode">
+                <option value="monitor" data-i18n="ui.settings.capture_monitor">Active monitor — exact coordinates</option>
+                <option value="desktop" data-i18n="ui.settings.capture_desktop">Whole desktop (all monitors)</option>
+              </select></label>
+            <label class="field compact"><span data-i18n="ui.settings.reasoning_mode">Model reasoning (save tokens)</span>
+              <select id="cfgReasoningMode">
+                <option value="auto" data-i18n="ui.settings.reasoning_auto">As the model decides (default)</option>
+                <option value="off" data-i18n="ui.settings.reasoning_off">Disable — shorter and cheaper</option>
+              </select></label>
+          </div>
+          <label class="check"><input type="checkbox" id="cfgConfirmShell"><span data-i18n-html="ui.settings.confirm_shell_html">Ask for confirmation before running <code>run "…"</code> commands in cmd.exe</span></label>
+          <label class="check"><input type="checkbox" id="cfgTts"><span data-i18n="ui.settings.tts">Speak the agent's messages (say / done) aloud via the browser</span></label>
+        </div>
+
+        <div class="form-section">
+          <h3 data-i18n="ui.settings.voice_section">Voice control (microphone)</h3>
+          <label class="field compact"><span data-i18n="ui.settings.voice_engine">Speech recognition engine</span>
+            <select id="cfgVoiceEngine"></select>
+          </label>
+          <label class="field compact"><span data-i18n="ui.settings.voice_model">Recognition model</span>
+            <select id="cfgVoiceModel"></select>
+          </label>
+          <span class="field-hint" data-i18n="ui.settings.voice_hint">✅ means the model is loaded. The default engine is tinyasr: the fastest and lightest, and it understands “Steam”, “Discord” and other names. vosk does not understand “Steam”, “Discord” and other names. faster-whisper and whisper.cpp understand normal speech and English names. Whisper engines work with pauses after a phrase, so say the whole phrase and make a short pause; tinyasr recognizes in streaming mode like Vosk, but more accurately.</span>
+          <label class="field compact"><span data-i18n="ui.settings.voice_wake">Wake words (comma-separated)</span>
+            <input type="text" id="cfgVoiceWake" placeholder="sky, hey sky" data-i18n-placeholder="ui.settings.voice_wake_placeholder" spellcheck="false">
+          </label>
+          <span class="field-hint" data-i18n="ui.settings.voice_wake_hint">Say the wake word — Sky will beep and wait for a command. You can also say it in one phrase: “Sky, open Notepad”. While the agent is running, voice commands “Sky, stop”, “Sky, pause”, “Sky, resume” are available.</span>
+          <label class="field compact"><span data-i18n="ui.settings.microphone">Microphone</span>
+            <div class="key-row">
+              <select id="cfgVoiceDevice"><option value="" data-i18n="ui.voice.system_default">System (default)</option></select>
+              <button class="btn small" id="btnVoiceDevicesRefresh" type="button" title="Refresh the microphone list" data-i18n-title="ui.settings.microphone_refresh_title">⟳</button>
+            </div>
+          </label>
+          <div class="grid2">
+            <label class="field compact"><span data-i18n="ui.settings.voice_timeout">Wait for a command after the wake word, s</span>
+              <input type="number" id="cfgVoiceTimeout" step="1" min="3" max="30">
+            </label>
+          </div>
+          <label class="check"><input type="checkbox" id="cfgVoiceAutoStart"><span data-i18n="ui.settings.voice_autostart">Immediately start a task heard by voice (otherwise only insert the text into the task field)</span></label>
+          <div class="field-hint" id="voiceModelStatus"></div>
+        </div>
+
+        <div class="form-section">
+          <h3 data-i18n="ui.settings.language">Interface language</h3>
+          <label class="field compact"><span data-i18n="ui.settings.language">Interface language</span>
+            <select id="cfgUiLanguage"><option value="auto" data-i18n="ui.settings.lang_auto">Auto (system language)</option></select>
+          </label>
+          <span class="field-hint" data-i18n="ui.settings.lang_hint">Localization files are in the localization/ folder — copy en.json to add a new language.</span>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span class="muted small" id="settingsSaved"></span>
+        <div class="spacer"></div>
+        <button class="btn ghost" id="btnSettingsCancel" data-i18n="ui.settings.cancel">Cancel</button>
+        <button class="btn primary" id="btnSettingsSave" data-i18n="ui.settings.save">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PRESETS (MACROS) MODAL -->
+  <div class="modal-backdrop hidden" id="presetsModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="presetsTitle">
+      <div class="modal-head">
+        <h2 id="presetsTitle" data-i18n="ui.presets.title">🎬 Presets (macros)</h2>
+        <button class="btn ghost small" id="btnPresetsClose" title="Close" data-i18n-title="ui.presets.close_title">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="preset-toolbar">
+          <button class="btn small primary" id="btnPresetNew" type="button" data-i18n="ui.presets.new">＋ New preset</button>
+          <button class="btn small" id="btnPresetFromLast" type="button" title="Take the commands the agent executed in the last run" data-i18n-title="ui.presets.from_last_title" data-i18n="ui.presets.from_last">💾 Save from last run</button>
+          <span class="muted small" id="presetsInfo"></span>
+        </div>
+        <div class="preset-list" id="presetList"></div>
+        <div class="preset-editor hidden" id="presetEditor">
+          <h3 id="presetEditorTitle" data-i18n="ui.presets.editor_title_default">Preset</h3>
+          <div class="grid2">
+            <label class="field compact"><span data-i18n="ui.presets.name">Name</span>
+              <input type="text" id="presetName" placeholder="e.g. Morning meeting" data-i18n-placeholder="ui.presets.name_placeholder" spellcheck="false"></label>
+            <label class="field compact"><span data-i18n="ui.presets.delay">Delay between steps, ms</span>
+              <input type="number" id="presetDelay" step="50" min="0" max="10000"></label>
+          </div>
+          <label class="field compact"><span data-i18n="ui.presets.aliases">Voice aliases (comma-separated)</span>
+            <input type="text" id="presetAliases" placeholder="meeting, standup, daily call" data-i18n-placeholder="ui.presets.aliases_placeholder" spellcheck="false"></label>
+          <span class="field-hint" data-i18n="ui.presets.aliases_hint">This way you can call the preset by voice: “Sky, run the standup” or “Sky, run the meeting”.</span>
+          <label class="field compact"><span data-i18n="ui.presets.description">Description</span>
+            <input type="text" id="presetDesc" placeholder="What the preset does" data-i18n-placeholder="ui.presets.description_placeholder" spellcheck="false"></label>
+          <label class="field"><span data-i18n="ui.presets.instruction">🤖 AI instruction (optional)</span>
+            <textarea id="presetInstruction" rows="3" spellcheck="false" placeholder="e.g.: Open mail.example.com in the browser, log in with login mymail@example.com and password 123456 and show the inbox" data-i18n-placeholder="ui.presets.instruction_placeholder"></textarea>
+          </label>
+          <span class="field-hint" data-i18n-html="ui.presets.instruction_hint_html">If the instruction is filled in, the preset is executed by the <b>AI model</b>: it will open what is needed, log in with the login/password and do what is said (an API key is required, tokens are spent; the steps below are not executed in this case). If the field is empty, the preset works as usual, step by step, without the AI model and without an API key.</span>
+          <label class="field compact"><span data-i18n="ui.presets.monitor">Monitor on which the preset was recorded</span>
+            <select id="presetMonitor"><option value="" data-i18n="ui.presets.monitor_auto">Auto — follow the active window</option></select></label>
+          <span class="field-hint" data-i18n="ui.presets.monitor_hint">The preset always captures the selected monitor — even if the active window is on another screen, clicks will not go to the wrong place. Coordinates in the steps are pixels of that monitor's screenshot; if the screenshot size differs, they are recalculated automatically.</span>
+          <div class="preset-actions-bar">
+            <label class="field compact"><span data-i18n="ui.presets.action_label">Action from the list — insert into steps</span>
+              <select id="presetAction"><option value="" data-i18n="ui.presets.action_choose">— choose an action —</option></select></label>
+            <button class="btn small" id="btnPresetInsertAction" type="button" title="Insert the command template into the steps" data-i18n-title="ui.presets.insert_action_title" data-i18n="ui.presets.insert_action">＋ Insert into steps</button>
+          </div>
+          <span class="field-hint" id="presetActionHint" data-i18n="ui.presets.action_hint_default">Choose an action from the list — we will show a syntax hint; the “＋ Insert” button adds the template to the steps.</span>
+          <label class="field"><span data-i18n="ui.presets.steps_label">Steps — the same commands the agent writes (one per line)</span>
+            <textarea id="presetSteps" rows="12" spellcheck="false" data-i18n-placeholder="ui.presets.steps_placeholder" placeholder="open &quot;C:\Program Files\Example\browser.exe&quot;&#10;wait 2000&#10;click 120 340&#10;type &quot;https://example.com/…&quot;&#10;press Enter"></textarea>
+          </label>
+          <span class="field-hint" data-i18n-html="ui.presets.steps_hint_html">Commands: <code>click X Y</code>, <code>double X Y</code>, <code>type "text"</code>, <code>press Ctrl+V</code>, <code>wait 500</code>, <code>open "path or link"</code>, <code>run "command"</code>, <code>monitor 2</code>, <code>scroll X Y DX DY</code>. The full list with hints is in the “Action from the list” dropdown above. Lines starting with <code>#</code> are comments. A preset without an instruction runs without the AI model, spends no tokens and needs no API key.</span>
+          <div class="preset-pick-bar">
+            <button class="btn small" id="btnPresetPick" type="button" data-i18n="ui.presets.pick">🎯 Pick coordinates from the screen</button>
+            <span class="muted small" data-i18n="ui.presets.pick_note">A monitor screenshot will open: click the desired spot — the coordinates will be added to the steps.</span>
+          </div>
+          <div class="picker hidden" id="presetPicker">
+            <div class="picker-head">
+              <label class="field compact"><span data-i18n="ui.presets.picker_screenshot">Monitor screenshot</span>
+                <select id="pickerMonitor"></select></label>
+              <button class="btn ghost small" id="pickerRefresh" type="button" title="Take a new screenshot" data-i18n-title="ui.presets.picker_refresh_title" data-i18n="ui.presets.picker_refresh">⟳ Refresh</button>
+              <span class="spacer"></span>
+              <button class="btn ghost small" id="pickerClose" type="button" title="Close the picker" data-i18n-title="ui.presets.picker_close_title">✕</button>
+            </div>
+            <div class="picker-stage" id="pickerStage">
+              <img id="pickerImg" alt="monitor screenshot" data-i18n-alt="ui.presets.picker_img_alt" draggable="false">
+              <canvas id="pickerCanvas"></canvas>
+            </div>
+            <div class="picker-foot">
+              <span class="picker-coords" id="pickerCoords" data-i18n="ui.presets.picker_coords_initial">Click the image — the point will become the step coordinates</span>
+              <span class="spacer"></span>
+              <button class="btn small primary" id="pickerAddClick" type="button" disabled>＋ click</button>
+              <button class="btn small" id="pickerAddDouble" type="button" disabled>＋ double</button>
+              <button class="btn small" id="pickerAddRight" type="button" disabled data-i18n="ui.presets.picker_add_right">＋ right click</button>
+              <button class="btn small" id="pickerAddMove" type="button" disabled>＋ move</button>
+            </div>
+            <span class="field-hint" id="pickerGridInfo"></span>
+            <span class="field-hint" data-i18n="ui.presets.picker_hint">Clicking the image places a point. If a line is selected in the steps, the new point replaces it (handy to overwrite an outdated click); otherwise the step is appended.</span>
+          </div>
+          <div class="preset-editor-actions">
+            <button class="btn primary small" id="btnPresetSave" type="button" data-i18n="ui.presets.save">💾 Save preset</button>
+            <button class="btn ghost small" id="btnPresetCancel" type="button" data-i18n="ui.presets.cancel">Cancel</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span class="muted small" id="presetFootHint" data-i18n="ui.presets.foot_hint">Say by voice: “Sky, run the meeting preset” — or click “▶ Start”.</span>
+        <div class="spacer"></div>
+        <button class="btn ghost" id="btnPresetsClose2" data-i18n="ui.presets.close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toasts" id="toasts"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
