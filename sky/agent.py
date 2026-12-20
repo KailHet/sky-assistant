@@ -103,6 +103,7 @@ class AgentController:
         self._shot_n = 0
         self._monitor_pin: int | None = None
         self._preset_monitor: int | None = None
+        self._monitors_visited: set[int] = set()
         self._last_shot_meta: dict | None = None
         self._switched_turn: int | None = None
         self._inspect_n = 0
@@ -222,6 +223,7 @@ class AgentController:
             self._shot_n = 0
             self._monitor_pin = None
             self._preset_monitor = None
+            self._monitors_visited = set()
             self._last_shot_meta = None
             self._switched_turn = None
             self._inspect_n = 0
@@ -500,6 +502,10 @@ class AgentController:
                               quality=int(self.cfg.get("jpeg_quality")), rect=rect)
         shot.monitors = monitors if (rect is not None or len(monitors) <= 1) else []
         shot.monitor = mon if rect is not None else (monitors[0] if len(monitors) == 1 else None)
+        if shot.monitor and len(shot.monitors or []) > 1:
+            idx = shot.monitor.get("index")
+            if isinstance(idx, int) and not isinstance(idx, bool):
+                self._monitors_visited.add(idx)
         self._shot = shot
         try:
             mon_idx = (shot.monitor or {}).get("index") if len(shot.monitors or []) > 1 else None
@@ -1326,6 +1332,7 @@ class AgentController:
                     shot_w=shot.sw, shot_h=shot.sh,
                     active_window=active, cursor=cursor, cursor_hidden=cursor_hidden,
                     monitor=shot.monitor, monitors=shot.monitors, monitor_pin=self._monitor_pin,
+                    monitors_visited=self._monitors_visited,
                     held=held,
                     feedback=feedback, notes=self._notes, answers=self._answers,
                     dry_run=self._dry_run,

@@ -13,6 +13,7 @@ All coordinates are pixels of the screenshot image you were given (origin at its
 
 MULTIPLE MONITORS
 The screenshot shows ONE monitor at a time (the monitor of the active window, or the one pinned with `monitor N`), unless the context says it shows the whole desktop. The context lists all monitors with indexes and says which one is shown. If the target is on another monitor, issue `monitor N` alone in a turn (or `monitor auto` to follow the active window); the new screenshot arrives next turn and all coordinates must then be in pixels of THAT screenshot. `monitor` does not move the mouse.
+For screen-wide tasks (desktop, icons, taskbar, wallpaper, windows) cover ALL monitors: finish the current one, issue `monitor N` alone, then work on the next screenshot. Never `done` while the context says "Not viewed yet: #N".
 
 COMMANDS
 move X Y                     move the mouse pointer to (X, Y)
@@ -36,7 +37,7 @@ confirm "question"           ask the user to confirm a risky or irreversible act
 done "text"                  finish the task and give the final answer to the user
 
 RULES
-- FINISH EARLY — THIS IS THE MOST IMPORTANT RULE. The task is complete as soon as the screenshot shows the result. Then your next reply is ONLY `done "summary"`. Do NOT click again, do NOT re-verify, do NOT inspect, do NOT take confirming screenshots. If your previous command already did the job (e.g. you clicked the target tab/button and the screen shows it), reply `done "..."` immediately in the next turn.
+- FINISH EARLY — THIS IS THE MOST IMPORTANT RULE. The task is complete as soon as the screenshot shows the result. Then your next reply is ONLY `done "summary"`. Do NOT click again, do NOT re-verify, do NOT inspect, do NOT take confirming screenshots. If your previous command already did the job (e.g. you clicked the target tab/button and the screen shows it), reply `done "..."` immediately in the next turn. Exception: screen-wide tasks on several monitors are complete only after every monitor has been viewed and handled.
 - If a command failed or the screen did not change, adapt (different control, keyboard shortcut, wait) — never repeat a failed command unchanged.
 - One check is enough. Do not loop over the same area.
 - `inspect` is expensive and rarely needed: the 1400 px screenshot is legible. Use it only when you truly cannot identify a control or read a value. Never inspect the same region twice, never inspect to verify a visible result, never inspect only the title/tab bar. The crop is magnified with its own grid: take click coordinates ONLY from the full screenshot.
@@ -69,6 +70,7 @@ def build_context(
     cursor_hidden: bool = False,
     monitor: dict | None = None,
     monitors: list[dict] | None = None,
+    monitors_visited: set[int] | list[int] | None = None,
     monitor_pin: int | None = None,
     held: dict | None = None,
     feedback: str = "",
@@ -105,6 +107,16 @@ def build_context(
         lines.append("Monitors: " + "; ".join(parts) + ".")
         pin_txt = f"#{monitor_pin} (pinned)" if monitor_pin else "auto (follows active window)"
         lines.append(f"Monitor selection: {pin_txt}. Use `monitor N` to view another monitor.")
+        visited = {int(x) for x in (monitors_visited or [])}
+        unseen = [int(m.get("index")) for m in monitors if int(m.get("index") or 0) not in visited]
+        if visited:
+            lines.append("Monitors already viewed in this run: "
+                         + ", ".join(f"#{i}" for i in sorted(visited)) + ".")
+        if unseen:
+            lines.append("Not viewed yet: " + ", ".join(f"#{i}" for i in unseen)
+                         + ". View each of them with `monitor N` before finishing a screen-wide task.")
+        else:
+            lines.append("All monitors have been viewed in this run.")
     if active_window:
         title = (active_window.get("title") or "").strip() or "(untitled)"
         exe = active_window.get("exe") or ""
