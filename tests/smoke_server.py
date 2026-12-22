@@ -36,7 +36,7 @@ def main():
     env = dict(os.environ, SKY_HOME=home, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     log = open(os.path.join(home, "server.log"), "wb")
     proc = subprocess.Popen([sys.executable, "-X", "utf8", os.path.join(ROOT, "sky.py"),
-                             "--port", str(PORT), "--no-browser", "--no-hotkeys"],
+                             "--port", str(PORT), "--no-browser", "--no-hotkeys", "--no-tray"],
                             cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
     ok = True
     try:

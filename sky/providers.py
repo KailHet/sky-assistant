@@ -215,6 +215,48 @@ def fetch_models(base_url: str, api_key: str = "", force: bool = False, timeout:
         return out
 
 
+_SPEECH_RE = re.compile(
+    r"(tts|speech|audio|voice|eleven|playai|kokoro|diya|cartesia|gpt-4o-mini-tts)",
+    re.I,
+)
+
+
+def fetch_all_models(base_url: str, api_key: str = "", timeout: float = 20.0) -> dict:
+    """Все модели провайдера без фильтра vision — для выбора модели озвучки (TTS).
+
+    В каждой модели есть флаг ``speech`` (похожа на модель синтеза речи);
+    такие модели идут первыми. Кэш не используется: список запрашивается по ключу.
+    """
+    base = (base_url or "").rstrip("/")
+    if not base:
+        raise ProviderError(i18n.t("server.tts_api_no_url"))
+    data = _open_json(f"{base}/models", api_key, timeout=timeout)
+    raw = data.get("data") if isinstance(data, dict) else data
+    if not isinstance(raw, list):
+        raise ProviderError(i18n.t("server.prov_models_format"))
+    models = []
+    for m in raw:
+        if not isinstance(m, dict) or not m.get("id"):
+            continue
+        mid = str(m.get("id"))
+        models.append({
+            "id": mid,
+            "name": m.get("name") or mid,
+            "speech": bool(_SPEECH_RE.search(mid)),
+            "alias": mid.startswith("~"),
+            "created": m.get("created") or 0,
+            "description": (m.get("description") or "")[:200],
+        })
+    models.sort(key=lambda x: (not x["speech"], not x["alias"], -(x.get("created") or 0), x["id"].lower()))
+    return {
+        "models": models,
+        "total": len(raw),
+        "fetched_at": time.time(),
+        "base_url": base,
+        "cached": False,
+    }
+
+
 def find_model(base_url: str, model_id: str, api_key: str = "") -> dict | None:
     try:
         data = fetch_models(base_url, api_key)

@@ -49,6 +49,18 @@ if errorlevel 1 (
   )
 )
 
+rem --- запуск: без консольного окна (pythonw.exe), кроме --console и --no-tray
+set "SKY_ARGS=%*"
+if /i not "%SKY_ARGS:--console=%"=="%SKY_ARGS%" goto sky_console
+if /i not "%SKY_ARGS:--no-tray=%"=="%SKY_ARGS%" goto sky_console
+where pythonw >nul 2>nul
+if errorlevel 1 goto sky_console
+start "" /D "%~dp0" pythonw.exe "%~dp0sky.py" %*
+endlocal
+exit /b 0
+
+:sky_console
 python -u "%~dp0sky.py" %*
 if errorlevel 1 pause
 endlocal
+exit /b 0

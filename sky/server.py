@@ -15,11 +15,13 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import VERSION, i18n, providers, screen
+from . import backup, updater
 from .agent import AgentController, runs_dir
 from .bus import Bus
 from .commands import ACTION_CATALOG
 from .config import Config
 from .presets import delete_preset, find_preset, load_presets, save_preset
+from .triggers import PresetTriggers
 from .voice import VoiceListener, list_input_devices, model_ready
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -35,6 +37,58 @@ class App:
         self.hotkeys: dict = {"stop": False, "pause": False}
         self.shutdown_event = threading.Event()
         self.voice = VoiceListener(cfg, bus, agent)
+        self.triggers = PresetTriggers(cfg, agent, bus)
+        self.triggers.start()
+        self.restart_event = threading.Event()
+        self.server = None
+        self.last_update: dict | None = None
+
+    def attach_hotkeys(self, hotkeys) -> None:
+        """Подключить глобальные горячие клавиши (Hotkeys) для триггеров пресетов."""
+        if hotkeys is not None:
+            self.hotkeys = {
+                "stop": bool(getattr(hotkeys, "stop_ok", False)),
+                "pause": bool(getattr(hotkeys, "pause_ok", False)),
+                "stop_combo": getattr(hotkeys, "stop_combo", "") or "F12",
+                "pause_combo": getattr(hotkeys, "pause_combo", "") or "Ctrl+Alt+P",
+            }
+        self.triggers.attach_hotkeys(hotkeys)
+
+    def refresh_triggers(self) -> None:
+        try:
+            self.triggers.refresh()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def request_restart(self, delay: float = 1.2) -> None:
+        """Запросить перезапуск сервера (после установки обновления)."""
+        self.restart_event.set()
+
+        def _shutdown() -> None:
+            try:
+                if self.server is not None:
+                    self.server.shutdown()
+                else:
+                    self.shutdown_event.set()
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Timer(max(0.0, delay), _shutdown).start()
+
+    def shutdown(self) -> None:
+        self.shutdown_event.set()
+        try:
+            self.triggers.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.voice.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.agent.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
 
     def sync_voice(self, prev: dict) -> None:
         """Приводит голосовой модуль в соответствие с настройками после /api/config."""
@@ -182,7 +236,23 @@ class Handler(BaseHTTPRequestHandler):
             self._json({
                 "ok": True, "version": VERSION, "state": snap["state"], "logs": snap["logs"],
                 "config": app.cfg.public(), "hotkeys": app.hotkeys, "voice": app.voice.status(),
+                "triggers": app.triggers.status(),
             })
+            return
+        if path == "/api/export":
+            include_key = (qs.get("key") or ["0"])[0].strip().lower() in ("1", "true", "yes")
+            data = backup.build_export(app.cfg, include_key=include_key)
+            body = json.dumps(data, ensure_ascii=False, indent=2, default=str).encode("utf-8")
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            self._send(200, body, "application/json; charset=utf-8", {
+                "Content-Disposition": f'attachment; filename="sky-settings-{stamp}.json"',
+            })
+            return
+        if path == "/api/update/check":
+            q_url = (qs.get("url") or [""])[0].strip() or None
+            info = updater.check_for_update(app.cfg, q_url)
+            app.last_update = info
+            self._json(info)
             return
         if path == "/api/voice/status":
             self._json({"ok": True, "voice": app.voice.status()})
@@ -198,7 +268,7 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": True, "presets": load_presets(),
                 "last_actions": app.agent.last_actions(), "last_meta": app.agent.last_actions_meta(),
                 "monitors": mons, "agent_active": app.agent.is_active(),
-                "actions": ACTION_CATALOG,
+                "actions": ACTION_CATALOG, "triggers": app.triggers.status(),
             })
             return
         if path == "/api/voice/devices":
@@ -422,6 +492,23 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, **res})
             return
 
+        if path == "/api/tts/models":
+            key = str(body.get("api_key") or "").strip()
+            if not key or "•" in key or key.startswith("…"):
+                key = str(app.cfg.get("tts_api_key") or app.cfg.get("api_key") or "")
+            base = str(body.get("base_url") or "").strip()
+            if not (base.startswith("http://") or base.startswith("https://")):
+                base = str(app.cfg.get("tts_base_url") or app.cfg.get("base_url") or "")
+            if not base:
+                self._error(i18n.t("server.tts_api_no_url"), 400, models=[])
+                return
+            try:
+                data = providers.fetch_all_models(base.rstrip("/"), key)
+                self._json({"ok": True, **data})
+            except providers.ProviderError as e:
+                self._error(e.message, 502, detail=e.detail, models=[])
+            return
+
         if path == "/api/start":
             task = str(body.get("task") or "")
             dry = bool(body.get("dry_run"))
@@ -434,6 +521,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError("Некорректный пресет")
             pr = save_preset(data)
+            app.refresh_triggers()
             self._json({"ok": True, "preset": pr, "presets": load_presets()})
             return
 
@@ -444,6 +532,7 @@ class Handler(BaseHTTPRequestHandler):
             if not delete_preset(pid):
                 self._error("Пресет не найден", 404)
                 return
+            app.refresh_triggers()
             self._json({"ok": True, "presets": load_presets()})
             return
 
@@ -452,8 +541,36 @@ class Handler(BaseHTTPRequestHandler):
             preset = find_preset(load_presets(), key) if key else None
             if preset is None:
                 raise ValueError("Пресет не найден — укажите id или название")
-            res = app.agent.start_preset(preset, dry_run=bool(body.get("dry_run")))
+            variables = body.get("variables") if isinstance(body.get("variables"), dict) else (
+                body.get("vars") if isinstance(body.get("vars"), dict) else None)
+            res = app.agent.start_preset(preset, dry_run=bool(body.get("dry_run")), variables=variables)
             self._json({"ok": True, **res, "preset": preset})
+            return
+
+        if path == "/api/import":
+            prev = app.cfg.snapshot()
+            data = body.get("data") if isinstance(body.get("data"), dict) and "config" not in body else body
+            res = backup.apply_import(app.cfg, data, mode=str(body.get("mode") or "merge"))
+            i18n.set_language(i18n.ui_language(app.cfg))
+            if not app.agent.is_active():
+                app.agent._set(model=str(app.cfg.get("model")), max_turns=int(app.cfg.get("max_turns")))
+            app.bus.emit({"type": "config", "config": res["config"]})
+            app.sync_voice(prev)
+            app.refresh_triggers()
+            self._json({"ok": True, **res})
+            return
+
+        if path == "/api/update/apply":
+            url = str(body.get("url") or "").strip() or str((app.last_update or {}).get("url") or "").strip()
+            res = updater.apply_update(app.cfg, url or None)
+            if res.get("ok"):
+                app.request_restart(1.5)
+            self._json(res)
+            return
+
+        if path == "/api/restart":
+            app.request_restart(0.8)
+            self._json({"ok": True})
             return
 
         if path == "/api/stop":
@@ -488,4 +605,6 @@ class _Server(ThreadingHTTPServer):
 
 def make_server(host: str, port: int, app: App) -> _Server:
     handler = type("BoundHandler", (Handler,), {"app": app})
-    return _Server((host, port), handler)
+    srv = _Server((host, port), handler)
+    app.server = srv
+    return srv

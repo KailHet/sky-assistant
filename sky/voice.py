@@ -303,6 +303,47 @@ STOP_WORDS = {"стоп", "остановись", "останови", "оста�
 PAUSE_WORDS = {"пауза", "паузу", "подожди", "замри", "приостанови", "паузу"}
 RESUME_WORDS = {"продолжи", "продолжай", "дальше", "продолжить", "возобнови", "продолжаем"}
 CANCEL_WORDS = {"отмена", "отмени", "отменить", "неважно", "не надо", "передумал", "ничего", "отбой"}
+YES_WORDS = {"да", "давай", "ага", "угу", "ок", "окей", "хорошо", "подтверждаю", "подтвердить",
+             "верно", "точно", "согласен", "согласна", "делай", "выполняй", "разрешаю",
+             "удаляй", "yes", "ok", "okay"}
+NO_WORDS = {"нет", "неа", "не", "не надо", "не нужно", "не подтверждаю", "запрещаю",
+            "не делай", "не удаляй", "не трогай", "передумал", "no", "cancel"}
+_ORDINAL_WORDS = {
+    "первый": 1, "первого": 1, "один": 1, "одна": 1, "раз": 1,
+    "второй": 2, "второго": 2, "два": 2, "две": 2,
+    "третий": 3, "третьего": 3, "три": 3,
+    "четвертый": 4, "четвертого": 4, "четыре": 4,
+    "пятый": 5, "пятого": 5, "пять": 5,
+    "шестой": 6, "шестого": 6, "шесть": 6,
+}
+
+
+def _match_option(text: str, options: list[str]) -> int:
+    """Находит индекс варианта ответа по номеру («2», «второй», «вариант 2») или тексту."""
+    t = norm_text(text)
+    if not t or not options:
+        return -1
+    stripped = re.sub(r"^(?:выбери|выбираю|выбрать|вариант|номер|ответ|пункт)\s+", "", t).strip()
+    for cand in {t, stripped}:
+        if not cand:
+            continue
+        if cand.isdigit():
+            idx = int(cand) - 1
+            if 0 <= idx < len(options):
+                return idx
+        if cand in _ORDINAL_WORDS:
+            idx = _ORDINAL_WORDS[cand] - 1
+            if 0 <= idx < len(options):
+                return idx
+    for i, o in enumerate(options):
+        no = norm_text(o)
+        if no and (no == t or no == stripped):
+            return i
+    hits = [i for i, o in enumerate(options)
+            if norm_text(o) and (norm_text(o) in t or (len(t) >= 3 and t in norm_text(o)))]
+    if len(hits) == 1:
+        return hits[0]
+    return -1
 
 
 # ---------------------------------------------------------------------------
@@ -1818,6 +1859,91 @@ class VoiceListener:
             self._set_state("listening")
             self._log("Голос: команда не поступила — снова жду ключевое слово")
 
+    def _handle_pending(self, t: str, active: bool, found: bool, rest: str) -> bool:
+        """Голосовой ответ/подтверждение, когда агент задал вопрос (ask/confirm).
+
+        Работает без ключевого слова: агент ждёт ответа, поэтому «да»/«нет»
+        для confirm и номер/текст варианта для ask срабатывают сразу.
+        Возвращает True, если фраза обработана как ответ.
+        """
+        if not active:
+            return False
+        getter = getattr(self.agent, "pending", None)
+        if not callable(getter):
+            return False
+        try:
+            pending = getter()
+        except Exception:  # noqa: BLE001
+            return False
+        if not pending:
+            return False
+        kind = pending.get("kind")
+        answer = rest if (found and rest) else t
+        low = answer.lower()
+        first = low.split()[0] if low.split() else ""
+        if kind == "confirm":
+            if low in YES_WORDS or first in YES_WORDS:
+                self._log(f"Голос: «{answer}» → подтверждаю")
+                _beep([(880, 80), (1320, 120)])
+                try:
+                    self.agent.confirm(True)
+                except Exception as e:  # noqa: BLE001
+                    self._log(f"Голос: не удалось подтвердить: {e}", "error")
+                return True
+            if low in NO_WORDS or first in NO_WORDS:
+                self._log(f"Голос: «{answer}» → отклоняю")
+                _beep([(520, 140)])
+                try:
+                    self.agent.confirm(False)
+                except Exception as e:  # noqa: BLE001
+                    self._log(f"Голос: не удалось отклонить: {e}", "error")
+                return True
+            if first in STOP_WORDS or low in STOP_WORDS:
+                self._log(f"Голос: «{answer}» → останавливаю агента")
+                _beep([(520, 160)])
+                try:
+                    self.agent.stop()
+                except Exception as e:  # noqa: BLE001
+                    self._log(f"Голос: не удалось остановить агента: {e}", "error")
+                return True
+            self._log(f"Голос: не понял ответ на подтверждение: «{answer}» — скажите «да» или «нет»", "warn")
+            return True
+        if kind == "ask":
+            opts = [str(o) for o in (pending.get("options") or []) if str(o).strip()]
+            if opts:
+                idx = _match_option(answer, opts)
+                if idx >= 0:
+                    chosen = opts[idx]
+                    self._log(f"Голос: «{answer}» → вариант {idx + 1}: «{chosen}»")
+                    _beep([(880, 80), (1320, 100)])
+                    try:
+                        self.agent.answer(chosen)
+                    except Exception as e:  # noqa: BLE001
+                        self._log(f"Голос: не удалось передать ответ: {e}", "error")
+                    return True
+                if first in STOP_WORDS or low in STOP_WORDS:
+                    self._log(f"Голос: «{answer}» → останавливаю агента")
+                    _beep([(520, 160)])
+                    try:
+                        self.agent.stop()
+                    except Exception as e:  # noqa: BLE001
+                        self._log(f"Голос: не удалось остановить агента: {e}", "error")
+                    return True
+                self._log(f"Голос: вариант не распознан: «{answer}» — назовите номер или текст варианта", "warn")
+                return True
+            # ask без вариантов: любая фраза — свободный ответ
+            if found and not rest:
+                return False
+            text = parse_command(answer) or answer
+            self._log(f"Голос: ответ: «{text}»")
+            _beep([(880, 80), (1320, 100)])
+            try:
+                self.agent.answer(text)
+            except Exception as e:  # noqa: BLE001
+                self._log(f"Голос: не удалось передать ответ: {e}", "error")
+            return True
+        return False
+
     def _on_final(self, text: str) -> None:
         t = norm_text(text)
         if not t:
@@ -1831,6 +1957,10 @@ class VoiceListener:
             self._partial = ""
             awaiting = self._state == "awake" and now <= self._awake_until
         found, rest = split_wake(t, phrases)
+
+        if self._handle_pending(t, active, found, rest):
+            self._set_state("listening")
+            return
 
         if awaiting:
             if found:

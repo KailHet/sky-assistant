@@ -55,6 +55,66 @@ def _parse_quoted(rest: str) -> str | None:
     return rest
 
 
+def _split_quoted(rest: str) -> tuple[str | None, str]:
+    """Текст в кавычках и остаток строки после закрывающей кавычки (для вариантов ask)."""
+    rest = (rest or "").strip()
+    if not rest:
+        return None, ""
+    if rest[0] == '"':
+        out: list[str] = []
+        i = 1
+        while i < len(rest):
+            c = rest[i]
+            if c == "\\" and i + 1 < len(rest):
+                nxt = rest[i + 1]
+                out.append(_ESCAPES.get(nxt, "\\" + nxt))
+                i += 2
+                continue
+            if c == '"':
+                return "".join(out), rest[i + 1:].strip()
+            out.append(c)
+            i += 1
+        return "".join(out), ""
+    if rest[0] == "'":
+        end = rest.find("'", 1)
+        if end != -1:
+            return rest[1:end], rest[end + 1:].strip()
+        return rest[1:], ""
+    idx = rest.find("[")
+    if idx != -1:
+        return rest[:idx].strip(), rest[idx:].strip()
+    return rest, ""
+
+
+def _parse_options(tail: str) -> list[str]:
+    """Варианты ответа для ask: ``[вариант1|вариант2|...]`` (скобки необязательны)."""
+    s = (tail or "").strip()
+    if not s:
+        return []
+    if s.startswith("["):
+        s = s[1:]
+        if s.endswith("]"):
+            s = s[:-1]
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in s.split("|"):
+        o = " ".join(part.strip().split())
+        if len(o) >= 2 and o[0] == o[-1] and o[0] in "\"'":
+            o = o[1:-1].strip()
+        if not o:
+            continue
+        if len(o) > 80:
+            o = o[:80].rstrip()
+        key = o.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(o)
+        if len(out) >= 6:
+            break
+    return out
+
+
 def clean_line(line: str) -> str | None:
     """Убрать markdown-обёртки; None — пустая строка, комментарий или забор ```."""
     s = (line or "").strip()
@@ -140,12 +200,20 @@ def parse_line(line: str, lang: str | None = None) -> Command | None:
         return Command(word, s, {"x": x, "y": y, "w": w, "h": h})
 
     if word in ("type", "say", "note", "done", "ask", "confirm", "clip", "open", "run"):
-        text = _parse_quoted(rest)
+        if word == "ask":
+            text, tail = _split_quoted(rest)
+        else:
+            text, tail = _parse_quoted(rest), ""
         if text is None or text.strip() == "":
             return Command(word, s, error=_t("server.cmd_requires_quoted", lang, word=word))
         if word == "type" and len(text) > MAX_TYPE_CHARS:
             return Command(word, s, error=_t("server.cmd_type_too_long", lang, n=len(text), max=MAX_TYPE_CHARS))
-        return Command(word, s, {"text": text})
+        args = {"text": text}
+        if word == "ask":
+            options = _parse_options(tail)
+            if options:
+                args["options"] = options
+        return Command(word, s, args)
 
     if word == "press":
         combo = rest.strip().strip("`").strip()
@@ -363,8 +431,9 @@ ACTION_CATALOG: list[dict] = [
      "hint": "wait 500 — подождать 500 миллисекунд (от 0 до 10000)."},
     {"group": "Прочее", "cmd": "say", "title": "Сказать голосом", "template": 'say "текст"',
      "hint": 'say "текст" — озвучить фразу (если включена озвучка ответов).'},
-    {"group": "Прочее", "cmd": "ask", "title": "Спросить пользователя", "template": 'ask "вопрос"',
-     "hint": 'ask "вопрос" — задать вопрос и дождаться ответа в окне Sky.'},
+    {"group": "Прочее", "cmd": "ask", "title": "Спросить пользователя", "template": 'ask "Что дальше?" [Продолжить|Остановиться]',
+     "hint": 'ask "вопрос" [вариант1|вариант2|...] — задать вопрос с кнопками вариантов '
+             '(пользователь ответит кнопкой, текстом или голосом).'},
     {"group": "Прочее", "cmd": "confirm", "title": "Запросить подтверждение", "template": 'confirm "Выполнить действие?"',
      "hint": 'confirm "вопрос" — спросить подтверждение (да/нет); если ответить «нет», пресет остановится.'},
     {"group": "Прочее", "cmd": "note", "title": "Заметка в журнал", "template": 'note "заметка"',

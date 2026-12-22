@@ -751,5 +751,275 @@ class HistoryTrimTests(AgentTestBase):
         self.assertTrue(out3[1]["content"].endswith("...(truncated)"))
 
 
+class FeatureTests(AgentTestBase):
+    """Fallback моделей, планировщик, вопросы с вариантами, TTS."""
+
+    @staticmethod
+    def ctx_of(call: dict) -> str:
+        return call["messages"][-1]["content"][0]["text"]
+
+    @staticmethod
+    def raise_error(status: int, message: str = "boom"):
+        def fn(_payload):
+            raise providers.ProviderError(message, status=status)
+        return fn
+
+    # ---- fallback цепочка ------------------------------------------------
+    def test_fallback_switches_model_on_error(self):
+        self.cfg.update({"fallback_models": "~openai/backup1, ~openai/backup2"})
+        self.script = [
+            self.raise_error(404, "model not found"),
+            'done "готово"',
+        ]
+        rid, run_dir = self.run_task("задача", dry_run=True)
+        self.assertEqual(self.agent.snapshot()["state"]["status"], "done")
+        self.assertEqual([c["model"] for c in self.calls], ["~openai/gpt-latest", "~openai/backup1"])
+        self.assertEqual(self.agent._active_model, "~openai/backup1")
+        self.assertEqual(self.agent.snapshot()["state"].get("model"), "~openai/backup1")
+        notes = [e.get("text", "") for e in self.timeline("info")]
+        self.assertTrue(any("backup1" in n for n in notes), notes)
+        summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["model"], "~openai/backup1")
+        self.assertEqual(summary["status"], "done")
+
+    def test_fallback_is_sticky_within_run(self):
+        self.cfg.update({"fallback_models": ["~openai/backup1", "~openai/backup2"]})
+        self.script = [
+            self.raise_error(404, "primary down"),
+            'note "думаю"\n',
+            'done "готово"',
+        ]
+        self.run_task("длинная задача", dry_run=True)
+        st = self.agent.snapshot()["state"]
+        self.assertEqual(st["status"], "done")
+        # после переключения на запасную модель следующие ходы идут через неё
+        self.assertEqual([c["model"] for c in self.calls], [
+            "~openai/gpt-latest", "~openai/backup1", "~openai/backup1",
+        ])
+        self.assertEqual(self.agent._model_chain(), ["~openai/backup1", "~openai/gpt-latest", "~openai/backup2"])
+
+    def test_fallback_tries_all_models_then_fails(self):
+        self.cfg.update({"fallback_models": "~openai/backup1"})
+        self.script = [
+            self.raise_error(404, "primary down"),
+            self.raise_error(404, "backup down"),
+        ]
+        self.run_task("задача", dry_run=True)
+        st = self.agent.snapshot()["state"]
+        self.assertEqual(st["status"], "error")
+        self.assertEqual([c["model"] for c in self.calls], ["~openai/gpt-latest", "~openai/backup1"])
+        self.assertIn("backup down", st.get("error") or "")
+
+    def test_fallback_does_not_switch_on_auth_error(self):
+        self.cfg.update({"fallback_models": "~openai/backup1"})
+        self.script = [self.raise_error(401, "bad key")]
+        self.run_task("задача", dry_run=True)
+        st = self.agent.snapshot()["state"]
+        self.assertEqual(st["status"], "error")
+        self.assertEqual([c["model"] for c in self.calls], ["~openai/gpt-latest"])
+        self.assertEqual(self.agent._active_model, "~openai/gpt-latest")
+
+    # ---- планировщик -----------------------------------------------------
+    def test_planner_builds_plan_and_passes_to_executor(self):
+        self.cfg.update({"planner_enabled": True, "planner_model": "~openai/planner"})
+        planner_calls = []
+
+        def fake_chat_once(base, key, payload, timeout=60, holder=None):
+            planner_calls.append(json.loads(json.dumps(payload)))
+            return {"content": "1. Open the window\n2. Click OK", "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+
+        self.script = ['note "работаю"\n', 'done "готово"']
+        with mock.patch.object(providers, "chat_once", side_effect=fake_chat_once):
+            self.run_task("открой окно", dry_run=True)
+        self.assertEqual(len(planner_calls), 1)
+        pl = planner_calls[0]
+        self.assertEqual(pl["model"], "~openai/planner")
+        self.assertFalse(pl["stream"])
+        self.assertEqual(pl["messages"][0]["role"], "system")
+        self.assertEqual(pl["messages"][0]["content"], agent_mod.PLANNER_PROMPT)
+        self.assertEqual(pl["messages"][1]["content"], "открой окно")
+        # план попал в контекст исполнителя
+        ctx1 = self.ctx_of(self.calls[0])
+        self.assertIn("Plan (follow it", ctx1)
+        self.assertIn("Open the window", ctx1)
+        self.assertIn("Click OK", ctx1)
+        self.assertEqual(self.agent._plan, "1. Open the window\n2. Click OK")
+        plans = self.timeline("plan")
+        self.assertEqual(len(plans), 1)
+        self.assertIn("Open the window", plans[0].get("text") or "")
+        self.assertIn("Click OK", plans[0].get("text") or "")
+        self.assertEqual(plans[0].get("model"), "~openai/planner")
+
+    def test_planner_disabled_makes_no_extra_call(self):
+        planner_calls = []
+        with mock.patch.object(providers, "chat_once", side_effect=lambda *a, **k: planner_calls.append(a) or {}):
+            self.script = ['done "готово"']
+            self.run_task("задача", dry_run=True)
+        self.assertEqual(planner_calls, [])
+        self.assertEqual(self.agent._plan, "")
+        self.assertNotIn("Plan (follow it", self.ctx_of(self.calls[0]))
+
+    def test_planner_failure_does_not_break_task(self):
+        self.cfg.update({"planner_enabled": True})
+        self.script = ['done "готово"']
+        with mock.patch.object(providers, "chat_once",
+                               side_effect=providers.ProviderError("planner down", status=500)):
+            self.run_task("задача", dry_run=True)
+        st = self.agent.snapshot()["state"]
+        self.assertEqual(st["status"], "done")
+        self.assertEqual(self.agent._plan, "")
+        self.assertNotIn("Plan (follow it", self.ctx_of(self.calls[0]))
+        self.assertEqual(self.agent.snapshot()["state"]["status"], "done")
+
+    # ---- вопросы с вариантами -------------------------------------------
+    def test_ask_with_options_and_answer(self):
+        self.script = [
+            'ask "Какой файл удалить?" [report.txt | notes.txt | photo.jpg]',
+            'done "Удалён notes.txt"',
+        ]
+        res = self.agent.start("удали файл", dry_run=True)
+        wait_until(lambda: self.agent.pending() is not None, what="вопрос агенту")
+        p = self.agent.pending()
+        self.assertEqual(p["kind"], "ask")
+        self.assertEqual(p["text"], "Какой файл удалить?")
+        self.assertEqual(p["options"], ["report.txt", "notes.txt", "photo.jpg"])
+        st = self.agent.snapshot()["state"]
+        self.assertEqual(st["status"], "waiting")
+        self.assertEqual(st["pending"]["options"], ["report.txt", "notes.txt", "photo.jpg"])
+        # неверные вызовы, пока висит ask
+        with self.assertRaises(ValueError):
+            self.agent.answer("   ")
+        with self.assertRaises(RuntimeError):
+            self.agent.confirm(True)
+        self.agent.answer("notes.txt")
+        wait_until(lambda: not self.agent.is_active() and self.agent.state.get("status") in ("done", "stopped", "error"),
+                   what="завершение агента")
+        self.assertEqual(self.agent.snapshot()["state"]["status"], "done")
+        self.assertIsNone(self.agent.pending())
+        # ответ попал в контекст второго хода
+        self.assertEqual(len(self.calls), 2)
+        ctx2 = self.ctx_of(self.calls[1])
+        self.assertIn("User answered your question", ctx2)
+        self.assertIn("notes.txt", ctx2)
+        asks = self.timeline("ask")
+        self.assertEqual(len(asks), 1)
+        self.assertEqual(asks[0]["options"], ["report.txt", "notes.txt", "photo.jpg"])
+        self.assertEqual(asks[0]["status"], "answered")
+        self.assertEqual(asks[0]["answer"], "notes.txt")
+        self.assertEqual([e["text"] for e in self.timeline("answer")], ["notes.txt"])
+
+    def test_ask_without_options(self):
+        self.script = ['ask "Как назвать файл?"', 'done "Готово"']
+        self.agent.start("создай файл", dry_run=True)
+        wait_until(lambda: self.agent.pending() is not None, what="вопрос агенту")
+        p = self.agent.pending()
+        self.assertEqual(p["kind"], "ask")
+        self.assertEqual(p["options"], [])
+        self.agent.answer("отчёт 2026")
+        wait_until(lambda: not self.agent.is_active() and self.agent.state.get("status") in ("done", "stopped", "error"),
+                   what="завершение агента")
+        self.assertIn("отчёт 2026", self.ctx_of(self.calls[1]))
+        self.assertEqual(self.timeline("ask")[0].get("options"), [])
+
+    def test_confirm_yes_and_no(self):
+        for allow, expect in ((False, "User denied"), (True, "User confirmed")):
+            self.agent._active_model = str(self.cfg.get("model"))
+            self.calls.clear()
+            self.script = ['confirm "Точно удалить файл?"', 'done "Готово"']
+            self.agent.start("удали файл", dry_run=True)
+            wait_until(lambda: self.agent.pending() is not None, what="подтверждение")
+            p = self.agent.pending()
+            self.assertEqual(p["kind"], "confirm")
+            self.assertEqual(p["options"], [])
+            with self.assertRaises(RuntimeError):
+                self.agent.answer("да")
+            self.agent.confirm(allow)
+            wait_until(lambda: not self.agent.is_active() and self.agent.state.get("status") in ("done", "stopped", "error"),
+                       what="завершение агента")
+            self.assertIn(expect, self.ctx_of(self.calls[1]))
+            conf = self.timeline("confirm")
+            self.assertEqual(conf[-1]["status"], "allowed" if allow else "denied")
+
+    def test_answer_and_confirm_without_pending_raise(self):
+        with self.assertRaises(RuntimeError):
+            self.agent.answer("да")
+        with self.assertRaises(RuntimeError):
+            self.agent.confirm(True)
+        with self.assertRaises(ValueError):
+            self.agent.answer("")
+
+    # ---- TTS -------------------------------------------------------------
+    def test_tts_speaks_say_done_and_ask_options(self):
+        class FakeSpeaker:
+            def __init__(self):
+                self.spoken = []
+
+            def enabled(self):
+                return True
+
+            def speak(self, text):
+                self.spoken.append(text)
+                return True
+
+            def shutdown(self):
+                pass
+
+        speaker = FakeSpeaker()
+        self.agent._speaker = speaker
+        self.script = ['say "Привет, пользователь"\n', 'done "Всё готово"']
+        self.run_task("скажи привет", dry_run=True)
+        self.assertEqual(speaker.spoken, ["Привет, пользователь", "Всё готово"])
+
+    def test_tts_speaks_ask_and_options(self):
+        class FakeSpeaker:
+            def __init__(self):
+                self.spoken = []
+
+            def enabled(self):
+                return True
+
+            def speak(self, text):
+                self.spoken.append(text)
+                return True
+
+            def shutdown(self):
+                pass
+
+        speaker = FakeSpeaker()
+        self.agent._speaker = speaker
+        self.script = ['ask "Какой файл удалить?" [a.txt|b.txt]', 'done "ок"']
+        self.agent.start("удали", dry_run=True)
+        wait_until(lambda: self.agent.pending() is not None, what="вопрос")
+        self.agent.answer("b.txt")
+        wait_until(lambda: not self.agent.is_active() and self.agent.state.get("status") in ("done", "stopped", "error"),
+                   what="завершение агента")
+        self.assertTrue(speaker.spoken)
+        spoken = speaker.spoken[0]
+        self.assertIn("Какой файл удалить?", spoken)
+        self.assertIn("1. a.txt", spoken)
+        self.assertIn("2. b.txt", spoken)
+
+    def test_tts_disabled_does_not_speak(self):
+        class FakeSpeaker:
+            def __init__(self):
+                self.spoken = []
+
+            def enabled(self):
+                return False
+
+            def speak(self, text):
+                self.spoken.append(text)
+                return True
+
+            def shutdown(self):
+                pass
+
+        speaker = FakeSpeaker()
+        self.agent._speaker = speaker
+        self.script = ['say "Привет"\n', 'done "Готово"']
+        self.run_task("задача", dry_run=True)
+        self.assertEqual(speaker.spoken, [])
+
+
 if __name__ == "__main__":
     unittest.main()

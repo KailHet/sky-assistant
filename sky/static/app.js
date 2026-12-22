@@ -158,6 +158,9 @@
     runLogs: null,
     tlNodes: new Map(),
     pendingKey: null,
+    updateInfo: null,
+    updateChecked: false,
+    updateBusy: false,
     thoughtsCollapsed: localStorage.getItem('sky.thoughts') === '1',
     tts: localStorage.getItem('sky.tts') === '1',
     spoken: new Set(),
@@ -621,6 +624,10 @@
         return actionHtml(e);
       case 'note':
         return `<div class="tl-note">📝 ${esc(e.text)}</div>`;
+      case 'plan':
+        return `<div class="tl-plan"><div class="ttl">🧭 ${esc(t('ui.timeline.plan_title'))}` +
+          (e.model ? ` <span class="st">${esc(e.model)}</span>` : '') +
+          `</div><pre>${esc(e.text || '')}</pre></div>`;
       case 'say':
         return `<div class="tl-say">💬 ${esc(e.text)}</div>`;
       case 'answer':
@@ -765,19 +772,32 @@
     S.pendingKey = key;
     box.classList.remove('hidden');
     if (p.kind === 'ask') {
+      const opts = Array.isArray(p.options) ? p.options : [];
+      const optionsHtml = opts.length
+        ? '<div class="pending-options">' + opts.map((o, i) =>
+            `<button class="btn pending-option" data-idx="${i}"><span class="po-num">${i + 1}</span>${esc(o)}</button>`
+          ).join('') + '</div>'
+        : '';
       box.innerHTML = `<div class="pending-head">${esc(t('ui.pending.ask_head'))}</div>` +
         `<div class="pending-text">${esc(p.text || '')}</div>` +
-        `<div class="pending-row"><input type="text" id="pendingInput" placeholder="${esc(t('ui.pending.answer_placeholder'))}" autocomplete="off">` +
+        optionsHtml +
+        `<div class="pending-row"><input type="text" id="pendingInput" placeholder="${esc(opts.length ? t('ui.pending.answer_placeholder_options') : t('ui.pending.answer_placeholder'))}" autocomplete="off">` +
         `<button class="btn primary" id="pendingSend">${esc(t('ui.pending.answer_btn'))}</button></div>` +
-        `<span class="hint-inline">${esc(t('ui.pending.answer_hint'))}</span>`;
+        `<span class="hint-inline">${esc(opts.length ? t('ui.pending.options_hint') : t('ui.pending.answer_hint'))}</span>`;
       const input = $('pendingInput');
-      const send = () => {
-        const text = input.value.trim();
-        if (!text) { input.focus(); return; }
+      const sendValue = (text) => {
         post('/api/answer', { text }).then(() => {
           box.classList.add('hidden'); box.innerHTML = ''; S.pendingKey = null;
         }).catch(e => toast(e.message, 'error'));
       };
+      const send = () => {
+        const text = input.value.trim();
+        if (!text) { input.focus(); return; }
+        sendValue(text);
+      };
+      box.querySelectorAll('.pending-option').forEach(b => {
+        b.onclick = () => sendValue(opts[parseInt(b.dataset.idx, 10)]);
+      });
       $('pendingSend').onclick = send;
       input.onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); send(); } };
       setTimeout(() => { try { input.focus(); } catch (e) {} }, 30);
@@ -932,6 +952,46 @@
   }
 
   // ---------- настройки ----------
+  function toggleTtsEngine() {
+    const eng = $('cfgTtsEngine').value || 'sapi';
+    $('ttsSapiFields').classList.toggle('hidden', eng !== 'sapi');
+    $('ttsApiFields').classList.toggle('hidden', eng !== 'api');
+  }
+
+  function fillTtsModelList(models) {
+    const dl = $('ttsModelList');
+    if (!dl) return;
+    dl.innerHTML = '';
+    (models || []).forEach(m => {
+      if (!m || !m.id) return;
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      if (m.name && m.name !== m.id) opt.label = m.name;
+      dl.appendChild(opt);
+    });
+  }
+
+  function loadTtsModels() {
+    const st = $('ttsModelsStatus');
+    if (st) { st.style.color = ''; st.textContent = t('ui.settings.tts_models_loading'); }
+    post('/api/tts/models', {
+      base_url: $('cfgTtsBaseUrl').value.trim(),
+      api_key: $('cfgTtsApiKey').value.trim(),
+    }).then(data => {
+      const models = data.models || [];
+      fillTtsModelList(models);
+      if (st) {
+        st.style.color = '';
+        st.textContent = t('ui.settings.tts_models_loaded', { n: models.length });
+      }
+    }).catch(e => {
+      if (st) {
+        st.style.color = 'var(--red)';
+        st.textContent = t('ui.settings.tts_models_fail', { error: e.message });
+      }
+    });
+  }
+
   function openSettings() {
     const cfg = S.config || {};
     $('cfgBaseUrl').value = cfg.base_url || 'https://routerai.ru/api/v1';
@@ -953,6 +1013,37 @@
     $('cfgReasoningMode').value = cfg.reasoning_mode || 'auto';
     $('cfgConfirmShell').checked = cfg.confirm_shell !== false;
     $('cfgTts').checked = !!S.tts;
+    $('cfgFallbackModels').value = (cfg.fallback_models || []).join('\n');
+    $('cfgPlannerEnabled').checked = !!cfg.planner_enabled;
+    $('cfgPlannerModel').value = cfg.planner_model || '';
+    $('cfgServerTts').checked = !!cfg.tts_enabled;
+    $('cfgTtsVoice').value = cfg.tts_voice || '';
+    $('cfgTtsVolume').value = cfg.tts_volume != null ? cfg.tts_volume : 100;
+    $('cfgTtsVolumeVal').textContent = $('cfgTtsVolume').value + '%';
+    $('cfgTtsEngine').value = cfg.tts_engine === 'api' ? 'api' : 'sapi';
+    $('cfgTtsBaseUrl').value = cfg.tts_base_url || '';
+    $('cfgTtsApiKey').value = '';
+    $('cfgTtsApiKey').type = 'password';
+    $('cfgTtsApiKey').placeholder = cfg.has_tts_key
+      ? t('ui.settings.key_placeholder_saved', { hint: cfg.tts_key_hint || '…' })
+      : t('ui.settings.tts_key_placeholder_empty');
+    $('cfgTtsModel').value = cfg.tts_model || '';
+    $('cfgTtsApiVoice').value = cfg.tts_api_voice || '';
+    $('ttsModelsStatus').textContent = '';
+    $('ttsModelsStatus').style.color = '';
+    fillTtsModelList([]);
+    toggleTtsEngine();
+    $('cfgUpdateUrl').value = cfg.update_url || '';
+    $('cfgAutoCheckUpdates').checked = cfg.auto_check_updates !== false;
+    $('updateStatus').textContent = '';
+    $('updateStatus').style.color = '';
+    $('updateChangelog').textContent = '';
+    $('updateChangelog').classList.add('hidden');
+    $('btnUpdateApply').classList.add('hidden');
+    $('backupStatus').textContent = '';
+    $('backupStatus').style.color = '';
+    $('cfgExportKey').checked = false;
+    if (S.updateInfo) renderUpdateInfo(S.updateInfo);
     $('cfgVoiceWake').value = cfg.voice_wake_words || 'скай, скай дайв, скайдей, эй скай, окей скай';
     fillVoiceEngines(cfg.voice_engine || 'tinyasr', cfg.voice_model || '');
     refreshVoiceStatusForSettings();
@@ -1075,6 +1166,18 @@
       voice_wake_words: $('cfgVoiceWake').value.trim(),
       voice_device: $('cfgVoiceDevice').value || '',
       voice_auto_start: $('cfgVoiceAutoStart').checked,
+      fallback_models: $('cfgFallbackModels').value,
+      planner_enabled: $('cfgPlannerEnabled').checked,
+      planner_model: $('cfgPlannerModel').value.trim(),
+      tts_enabled: $('cfgServerTts').checked,
+      tts_voice: $('cfgTtsVoice').value.trim(),
+      tts_engine: $('cfgTtsEngine').value === 'api' ? 'api' : 'sapi',
+      tts_base_url: $('cfgTtsBaseUrl').value.trim(),
+      tts_model: $('cfgTtsModel').value.trim(),
+      tts_api_voice: $('cfgTtsApiVoice').value.trim(),
+      tts_volume: parseInt($('cfgTtsVolume').value, 10) || 0,
+      update_url: $('cfgUpdateUrl').value.trim(),
+      auto_check_updates: $('cfgAutoCheckUpdates').checked,
     };
     const nums = {
       temperature: ['cfgTemperature', parseFloat],
@@ -1092,6 +1195,8 @@
     });
     const key = $('cfgApiKey').value.trim();
     if (key) patch.api_key = key;
+    const ttsKey = $('cfgTtsApiKey').value.trim();
+    if (ttsKey) patch.tts_api_key = ttsKey;
     S.tts = $('cfgTts').checked;
     localStorage.setItem('sky.tts', S.tts ? '1' : '0');
     const prevUiLang = (S.config && S.config.ui_language) || 'auto';
@@ -1112,6 +1217,164 @@
       $('settingsSaved').textContent = '';
       toast(t('ui.settings.save_fail', { error: e.message }), 'error');
     });
+  }
+
+  // ---------- обновления и резервная копия ----------
+  function renderUpdateInfo(info) {
+    const st = $('updateStatus');
+    const cl = $('updateChangelog');
+    const apply = $('btnUpdateApply');
+    if (!st) return;
+    apply.classList.add('hidden');
+    apply.disabled = false;
+    cl.classList.add('hidden');
+    cl.textContent = '';
+    st.style.color = '';
+    if (!info) return;
+    if (info.has_update) {
+      st.style.color = 'var(--green)';
+      st.textContent = t('ui.settings.update_available', { current: info.current || '?', latest: info.latest || '?' });
+      const text = info.changelog || info.notes || '';
+      if (text) { cl.textContent = text; cl.classList.remove('hidden'); }
+      if (info.url) apply.classList.remove('hidden');
+    } else {
+      st.textContent = t('ui.settings.update_latest', { current: info.current || '?' });
+    }
+  }
+
+  function checkUpdate(silent, urlOverride) {
+    if (S.updateBusy) return Promise.resolve(null);
+    let url;
+    if (urlOverride != null) url = String(urlOverride).trim();
+    else url = $('cfgUpdateUrl') ? $('cfgUpdateUrl').value.trim() : '';
+    if (!silent) {
+      $('updateStatus').style.color = '';
+      $('updateStatus').textContent = t('ui.settings.update_checking');
+      $('updateChangelog').classList.add('hidden');
+      $('btnUpdateApply').classList.add('hidden');
+    }
+    S.updateBusy = true;
+    const q = url ? ('?url=' + encodeURIComponent(url)) : '';
+    return api('/api/update/check' + q).then(info => {
+      S.updateBusy = false;
+      S.updateInfo = info;
+      if ($('updateStatus')) renderUpdateInfo(info);
+      if (info && info.has_update) {
+        toast(t('ui.settings.update_available', { current: info.current || '?', latest: info.latest || '?' }), 'ok');
+      } else if (!silent) {
+        toast(t('ui.settings.update_latest', { current: (info && info.current) || '?' }), 'ok');
+      }
+      return info;
+    }).catch(e => {
+      S.updateBusy = false;
+      if (!silent) {
+        $('updateStatus').style.color = 'var(--red)';
+        $('updateStatus').textContent = t('ui.settings.update_check_fail', { error: e.message });
+        toast(t('ui.settings.update_check_fail', { error: e.message }), 'error');
+      }
+      return null;
+    });
+  }
+
+  function waitForRestart() {
+    let sawDown = false;
+    const started = Date.now();
+    const timer = setInterval(() => {
+      fetch('/api/state', { cache: 'no-store' }).then(res => {
+        if (res.ok && sawDown) {
+          clearInterval(timer);
+          location.reload();
+        }
+      }).catch(() => { sawDown = true; });
+      if (Date.now() - started > 60000) { clearInterval(timer); location.reload(); }
+    }, 1000);
+  }
+
+  function applyUpdate() {
+    if (S.updateBusy) return;
+    const info = S.updateInfo || {};
+    const url = info.url || '';
+    if (!url) { toast(t('ui.settings.update_no_file'), 'error'); return; }
+    S.updateBusy = true;
+    $('btnUpdateApply').disabled = true;
+    $('updateStatus').style.color = '';
+    $('updateStatus').textContent = t('ui.settings.update_downloading');
+    post('/api/update/apply', { url }).then(() => {
+      S.updateBusy = false;
+      $('updateStatus').style.color = 'var(--green)';
+      $('updateStatus').textContent = t('ui.settings.update_installed_restart');
+      $('btnUpdateApply').classList.add('hidden');
+      toast(t('ui.settings.update_installed_restart'), 'ok');
+      waitForRestart();
+    }).catch(e => {
+      S.updateBusy = false;
+      $('btnUpdateApply').disabled = false;
+      $('updateStatus').style.color = 'var(--red)';
+      $('updateStatus').textContent = t('ui.settings.update_apply_fail', { error: e.message });
+      toast(t('ui.settings.update_apply_fail', { error: e.message }), 'error');
+    });
+  }
+
+  function maybeAutoCheckUpdates() {
+    if (S.updateChecked) return;
+    const cfg = S.config || {};
+    if (!cfg.auto_check_updates || !cfg.update_url) return;
+    S.updateChecked = true;
+    checkUpdate(true, cfg.update_url);
+  }
+
+  function exportSettings() {
+    const withKey = $('cfgExportKey') && $('cfgExportKey').checked;
+    const st = $('backupStatus');
+    st.style.color = '';
+    st.textContent = t('ui.settings.export_started');
+    const a = document.createElement('a');
+    a.href = '/api/export' + (withKey ? '?key=1' : '');
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => {
+      if ($('backupStatus')) $('backupStatus').textContent = t('ui.settings.export_done');
+    }, 800);
+  }
+
+  function importSettingsFile(ev) {
+    const input = ev && ev.target;
+    const file = input && input.files && input.files[0];
+    if (!file) return;
+    const st = $('backupStatus');
+    const fail = (msg) => {
+      st.style.color = 'var(--red)';
+      st.textContent = msg;
+      toast(msg, 'error');
+      if (input) input.value = '';
+    };
+    const reader = new FileReader();
+    reader.onload = () => {
+      let data = null;
+      try { data = JSON.parse(String(reader.result || '')); } catch (e) { data = null; }
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        fail(t('ui.settings.import_bad_json'));
+        return;
+      }
+      if (!confirm(t('ui.settings.import_confirm', { name: file.name }))) {
+        if (input) input.value = '';
+        return;
+      }
+      st.style.color = '';
+      st.textContent = t('ui.settings.importing');
+      post('/api/import', { data: data, mode: 'merge' }).then(res => {
+        const n = (res && res.imported != null) ? res.imported : 0;
+        st.style.color = 'var(--green)';
+        st.textContent = t('ui.settings.import_done', { n: n });
+        toast(t('ui.settings.import_done', { n: n }), 'ok');
+        if (input) input.value = '';
+        setTimeout(() => { try { location.reload(); } catch (e) {} }, 700);
+      }).catch(e => fail(e.message));
+    };
+    reader.onerror = () => fail(t('ui.settings.import_bad_json'));
+    reader.readAsText(file, 'utf-8');
   }
 
   // ---------- пресеты (макросы) ----------
@@ -1221,6 +1484,23 @@
   function closePresets() {
     $('presetsModal').classList.add('hidden');
   }
+  function paramsToText(params) {
+    return (params || []).map(p => {
+      if (!p || !p.name) return '';
+      return p.default ? (p.name + '=' + p.default) : p.name;
+    }).filter(Boolean).join('\n');
+  }
+  function triggersToText(triggers) {
+    return (triggers || []).map(tr => {
+      if (!tr) return '';
+      if (tr.type === 'hotkey') return tr.combo ? ('hotkey ' + tr.combo) : '';
+      if (tr.type === 'schedule') {
+        const days = (tr.days || []).join(',');
+        return tr.time ? ('schedule ' + tr.time + (days ? ' ' + days : '')) : '';
+      }
+      return '';
+    }).filter(Boolean).join('\n');
+  }
   function renderPresets() {
     const box = $('presetList');
     if (!S.presets.length) {
@@ -1230,6 +1510,8 @@
         const steps = p.steps || [];
         const instr = (p.instruction || '').trim();
         const aliases = (p.aliases || []).join(', ');
+        const params = p.params || [];
+        const triggers = p.triggers || [];
         const badge = instr
           ? (steps.length ? t('ui.presets.badge_ai_steps', { n: steps.length }) : t('ui.presets.badge_ai'))
           : t('ui.presets.badge_steps', { n: steps.length });
@@ -1240,6 +1522,8 @@
             '<div class="muted small">' + esc(p.monitor ? t('ui.presets.monitor_value', { n: p.monitor }) : t('ui.presets.monitor_auto_short')) + '</div>' +
             (p.description ? '<div class="muted small">' + esc(p.description) + '</div>' : '') +
             (instr ? '<div class="preset-instr small">' + esc(t('ui.presets.instruction_row', { text: instr })) + '</div>' : '') +
+            (params.length ? '<div class="muted small">' + esc(t('ui.presets.params_row', { list: params.map(x => x.name).join(', ') })) + '</div>' : '') +
+            (triggers.length ? '<div class="muted small">' + esc(t('ui.presets.triggers_row', { list: triggersToText(triggers).replace(/\n/g, ' · ') })) + '</div>' : '') +
             (steps.length ? '<details><summary class="muted small">' + esc(t('ui.presets.show_steps')) + '</summary><pre class="preset-steps">' + esc(steps.join('\n')) + '</pre></details>' : '') +
           '</div>' +
           '<div class="preset-item-actions">' +
@@ -1269,13 +1553,24 @@
       toast(t('ui.presets.toast_running'), 'error');
       return;
     }
-    post('/api/presets/run', { id: p.id }).then(() => {
+    const params = Array.isArray(p.params) ? p.params : [];
+    const variables = {};
+    for (const prm of params) {
+      if (!prm || !prm.name) continue;
+      const label = prm.label ? (prm.label + ' (' + prm.name + ')') : prm.name;
+      const val = window.prompt(t('ui.presets.prompt_param', { name: label }), prm.default || '');
+      if (val === null) return;
+      variables[prm.name] = val;
+    }
+    const payload = { id: p.id };
+    if (params.length) payload.variables = variables;
+    post('/api/presets/run', payload).then(() => {
       toast(t('ui.presets.toast_started', { name: p.name }), 'ok');
       closePresets();
     }).catch(e => toast(t('ui.presets.toast_start_fail', { error: e.message }), 'error'));
   }
   function editPreset(p) {
-    const src = p || { name: '', aliases: [], description: '', delay_ms: 250, steps: [], instruction: '' };
+    const src = p || { name: '', aliases: [], description: '', delay_ms: 250, steps: [], instruction: '', params: [], triggers: [] };
     S.presetEditing = p && p.id ? p.id : null;
     closePicker();
     $('presetEditorTitle').textContent = S.presetEditing ? t('ui.presets.editor_title_edit', { name: src.name }) : t('ui.presets.editor_title_new');
@@ -1288,6 +1583,8 @@
     fillPresetMonitors(src.monitor != null ? src.monitor : '');
     $('presetMonitor').value = src.monitor != null ? String(src.monitor) : '';
     $('presetSteps').value = (src.steps || []).join('\n');
+    if ($('presetParams')) $('presetParams').value = paramsToText(src.params || []);
+    if ($('presetTriggers')) $('presetTriggers').value = triggersToText(src.triggers || []);
     if ($('presetAction')) { $('presetAction').value = ''; updatePresetActionHint(); }
     $('presetEditor').classList.remove('hidden');
     $('presetName').focus();
@@ -1332,6 +1629,8 @@
       monitor: parseInt($('presetMonitor').value, 10) || null,
       shot_size: S.presetShotSize || null,
       steps: steps,
+      params: $('presetParams') ? $('presetParams').value : '',
+      triggers: $('presetTriggers') ? $('presetTriggers').value : '',
     };
     if (S.presetEditing) data.id = S.presetEditing;
     post('/api/presets/save', { preset: data }).then(res => {
@@ -1545,6 +1844,7 @@
         $('streamText').textContent = S.state.stream_text || '';
         renderAll();
         loadRuns();
+        maybeAutoCheckUpdates();
         break;
       }
       case 'reset': {
@@ -1729,6 +2029,13 @@
     $('btnSettingsCancel').onclick = closeSettings;
     $('btnSettingsSave').onclick = saveSettings;
     $('btnCheckKey').onclick = checkKey;
+    $('cfgTtsEngine').onchange = toggleTtsEngine;
+    $('btnTtsModels').onclick = loadTtsModels;
+    $('cfgTtsVolume').oninput = (e) => { $('cfgTtsVolumeVal').textContent = e.target.value + '%'; };
+    $('btnUpdateCheck').onclick = () => checkUpdate(false);
+    $('btnUpdateApply').onclick = applyUpdate;
+    $('btnExportSettings').onclick = exportSettings;
+    $('fileImportSettings').onchange = importSettingsFile;
     $('btnShowKey').onclick = () => {
       const inp = $('cfgApiKey');
       inp.type = inp.type === 'password' ? 'text' : 'password';

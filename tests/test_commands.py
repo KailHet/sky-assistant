@@ -125,6 +125,29 @@ class ParseCommandTests(unittest.TestCase):
         self.bad("inspect 10 20 0 200")
         self.bad("inspect 10 20 30")
 
+    def test_ask_options(self):
+        cmd = self.ok('ask "Какой файл удалить?" [report.txt | notes.txt | photo.jpg]')
+        self.assertEqual(cmd.name, "ask")
+        self.assertEqual(cmd.args["text"], "Какой файл удалить?")
+        self.assertEqual(cmd.args["options"], ["report.txt", "notes.txt", "photo.jpg"])
+        # скобки необязательны, дубли и пустые варианты отбрасываются
+        cmd = self.ok('ask "Что делаем?" да | нет | ДА | "" | потом')
+        self.assertEqual(cmd.args["options"], ["да", "нет", "потом"])
+        # простой ask без вариантов
+        cmd = self.ok('ask "Точно?"')
+        self.assertNotIn("options", cmd.args)
+        # не больше 6 вариантов и каждый не длиннее 80 символов
+        many = "|".join(f"вариант {i}" for i in range(10))
+        cmd = self.ok(f'ask "Выбери?" [{many}]')
+        self.assertEqual(len(cmd.args["options"]), 6)
+        long_opt = "я" * 200
+        cmd = self.ok(f'ask "Выбери?" [{long_opt}|второй]')
+        self.assertEqual(len(cmd.args["options"][0]), 80)
+        # пустые скобки — как обычный ask
+        cmd = self.ok('ask "Вопрос?" []')
+        self.assertNotIn("options", cmd.args)
+        self.assertTrue(describe(cmd))
+
     def test_text_commands(self):
         for name in ("say", "note", "done", "ask", "confirm", "clip", "open", "run"):
             cmd = self.ok(f'{name} "some text"')

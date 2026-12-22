@@ -55,9 +55,21 @@ class FakeAgent:
     def __init__(self):
         self.active = False
         self.calls = []
+        self.pending_data = None
 
     def is_active(self):
         return self.active
+
+    def pending(self):
+        return self.pending_data
+
+    def answer(self, text):
+        self.calls.append(("answer", text))
+        return True
+
+    def confirm(self, allow):
+        self.calls.append(("confirm", bool(allow)))
+        return True
 
     def start(self, task, dry_run=False):
         self.calls.append(("start", task, dry_run))
@@ -257,6 +269,109 @@ class ListenerTests(unittest.TestCase):
         st = self.v.status()
         self.assertEqual(st["state"], "off")
         self.assertFalse(st["running"])
+
+
+class PendingVoiceTests(unittest.TestCase):
+    """Голосовой ответ на вопросы агента (confirm/ask) без ключевого слова."""
+
+    def setUp(self):
+        self.cfg = FakeCfg()
+        self.bus = FakeBus()
+        self.agent = FakeAgent()
+        self.v = VoiceListener(self.cfg, self.bus, self.agent)
+        p = mock.patch.object(voice, "_beep", lambda seq: None)
+        p.start()
+        self.addCleanup(p.stop)
+        p2 = mock.patch.object(voice, "load_presets", return_value=[])
+        p2.start()
+        self.addCleanup(p2.stop)
+
+    def tearDown(self):
+        self.v.stop()
+
+    def test_match_option(self):
+        opts = ["report.txt", "notes.txt", "photo.jpg"]
+        self.assertEqual(voice._match_option("2", opts), 1)
+        self.assertEqual(voice._match_option("второй", opts), 1)
+        self.assertEqual(voice._match_option("выбери третий", opts), 2)
+        self.assertEqual(voice._match_option("вариант 1", opts), 0)
+        self.assertEqual(voice._match_option("notes.txt", opts), 1)
+        self.assertEqual(voice._match_option("notes", opts), 1)
+        self.assertEqual(voice._match_option("photo", opts), 2)
+        self.assertEqual(voice._match_option("9", opts), -1)
+        self.assertEqual(voice._match_option("непонятно", opts), -1)
+        self.assertEqual(voice._match_option("", opts), -1)
+        # неоднозначное частичное совпадение — не выбираем
+        self.assertEqual(voice._match_option("report", ["report1.txt", "report2.txt"]), -1)
+
+    def test_pending_confirm_yes_no_stop(self):
+        self.agent.active = True
+        self.agent.pending_data = {"kind": "confirm", "text": "Точно удалить файл?", "options": []}
+        self.v._on_final("да")
+        self.assertEqual(self.agent.calls, [("confirm", True)])
+        self.v._on_final("нет")
+        self.assertEqual(self.agent.calls[-1], ("confirm", False))
+        self.v._on_final("давай удаляй")
+        self.assertEqual(self.agent.calls[-1], ("confirm", True))
+        self.v._on_final("стоп")
+        self.assertEqual(self.agent.calls[-1], ("stop",))
+        # непонятный ответ: не подтверждаем и не запускаем команду
+        n = len(self.agent.calls)
+        self.v._on_final("наверное")
+        self.assertEqual(len(self.agent.calls), n)
+        self.assertTrue(any("не понял ответ" in m for m in self.bus.log_msgs()))
+
+    def test_pending_confirm_requires_active(self):
+        self.agent.active = False
+        self.agent.pending_data = {"kind": "confirm", "text": "Точно?", "options": []}
+        self.v._on_final("да")
+        self.assertEqual(self.agent.calls, [])
+
+    def test_pending_ask_options_by_number_and_text(self):
+        self.agent.active = True
+        self.agent.pending_data = {
+            "kind": "ask", "text": "Какой файл удалить?",
+            "options": ["report.txt", "notes.txt", "photo.jpg"],
+        }
+        self.v._on_final("второй")
+        self.assertEqual(self.agent.calls, [("answer", "notes.txt")])
+        self.v._on_final("3")
+        self.assertEqual(self.agent.calls[-1], ("answer", "photo.jpg"))
+        self.v._on_final("report.txt")
+        self.assertEqual(self.agent.calls[-1], ("answer", "report.txt"))
+        # с ключевым словом: «скай notes»
+        self.v._on_final("скай notes")
+        self.assertEqual(self.agent.calls[-1], ("answer", "notes.txt"))
+        # вариант не распознан — ответ не отправляем, агент не стартует задачу
+        n = len(self.agent.calls)
+        self.v._on_final("абракадабра")
+        self.assertEqual(len(self.agent.calls), n)
+        self.assertTrue(any("вариант не распознан" in m for m in self.bus.log_msgs()))
+
+    def test_pending_ask_options_stop_word(self):
+        self.agent.active = True
+        self.agent.pending_data = {
+            "kind": "ask", "text": "Какой файл удалить?",
+            "options": ["a.txt", "b.txt"],
+        }
+        self.v._on_final("стоп")
+        self.assertEqual(self.agent.calls, [("stop",)])
+
+    def test_pending_ask_free_text(self):
+        self.agent.active = True
+        self.agent.pending_data = {"kind": "ask", "text": "Как назвать файл?", "options": []}
+        self.v._on_final("отчёт за март")
+        self.assertEqual(self.agent.calls, [("answer", "Отчет за март")])
+        self.v._on_final("скай пожалуйста новый файл")
+        self.assertEqual(self.agent.calls[-1], ("answer", "Новый файл"))
+
+    def test_pending_without_keyword_does_not_start_task(self):
+        self.agent.active = True
+        self.agent.pending_data = {"kind": "confirm", "text": "Точно?", "options": []}
+        self.v._on_final("да")
+        self.assertEqual(self.agent.calls, [("confirm", True)])
+        self.assertFalse(any(c[0] == "start" for c in self.agent.calls))
+        self.assertEqual(self.v.status()["state"], "listening")
 
 
 class LatinSpeechTests(unittest.TestCase):

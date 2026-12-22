@@ -16,8 +16,9 @@ No heavy dependencies: only Python (standard library) and Pillow.
 ## Quick start
 
 1. Install Python 3.10+ for Windows (tick "Add python.exe to PATH").
-2. Run **`start.bat`** (or `python sky.py`).
+2. Run **`start.bat`** or **`start.vbs`** (or `python sky.py`).
    On the first launch `start.bat` installs Pillow automatically if it is missing.
+   `start.vbs` starts Sky with no console window flashing at all (double-click).
 3. A browser opens with the web interface `http://127.0.0.1:8765/`.
 4. Click **"⚙ Settings"**, paste your routerai.ru API key and click "Check key" → "Save".
 5. Describe the task in the input box and click **"▶ Start"**.
@@ -28,7 +29,7 @@ No heavy dependencies: only Python (standard library) and Pillow.
 ### Command-line options
 
 ```
-python sky.py [--host 127.0.0.1] [--port 8765] [--no-browser] [--no-hotkeys]
+python sky.py [--host 127.0.0.1] [--port 8765] [--no-browser] [--no-hotkeys] [--console] [--no-tray]
 ```
 
 | Option          | What it does                                                     |
@@ -37,6 +38,8 @@ python sky.py [--host 127.0.0.1] [--port 8765] [--no-browser] [--no-hotkeys]
 | `--port`        | port (if busy, the next free one is chosen automatically)        |
 | `--no-browser`  | don't open the browser automatically                             |
 | `--no-hotkeys`  | don't register global hotkeys                                    |
+| `--console`     | run in the console and keep it visible (the log stays there)     |
+| `--no-tray`     | don't create the tray icon and don't detach into the background  |
 
 ---
 
@@ -353,6 +356,252 @@ is also available right in the preset editor.
 
 ---
 
+## Models, planner, speech and updates
+
+### Model fallback chain
+
+If the primary model is unavailable (network error, 429/5xx after retries, 404 —
+the model disappeared from the provider), Sky switches to the next model in the
+chain automatically. The chain is set in **Settings → Fallback models** (the
+`fallback_models` field in `config.json`, up to 8 models, comma- or newline-separated):
+
+```
+~openai/gpt-latest, ~anthropic/claude-sonnet-latest, ~google/gemini-flash-latest
+```
+
+- Authorisation errors (401/403) do **not** switch the chain — that's a key
+  problem, not a model problem: the run fails immediately with a clear error.
+- Within a single run Sky sticks to the model that has already answered and does
+  not retry the failed primary model on every turn. A new run starts with the
+  primary model again.
+- The log shows `Request to model <model>` and a warning about the switch.
+
+### Planner and executor
+
+The **Settings → Planner** option (`planner_enabled`, off by default) enables a
+two-stage workflow:
+
+1. **Planner** — a separate short model call (`planner_model`; empty means the
+   same model as the primary one) receives the task text and the system prompt
+   `PLANNER_PROMPT`, without a screenshot. It returns a step-by-step plan as text.
+2. **Executor** — the regular agent loop, but every turn's context includes a
+   `Plan (follow it, adapt if the screen differs):` block with that plan. The
+   executor follows the plan and adapts it if the screen looks different.
+
+The plan is shown in the run timeline as a separate **🧭 Planner plan** block
+(`kind: "plan"`, the model is in the title) with the full plan text rather than
+a truncated note. It is also visible in:
+
+- the timeline feed ("What the AI model is doing") — the 🧭 block right after the
+  task starts;
+- the detailed logs (filter "All", category `planner`): `planner_start` and
+  `planner_ready` with the plan (up to 600 characters);
+- the run file `runs\<id>\session.jsonl` — a `plan` entry with the full plan;
+- the agent state `state.plan` (the executor also receives it in its context).
+
+If the planner fails (network, provider error), the task is not aborted — the
+agent simply works without a plan and a warning is written to the log.
+
+### API key encryption
+
+The API key in `config.json` is no longer stored in plain text: on Windows it is
+encrypted with **DPAPI** (tied to the Windows account) and stored with the
+`dpapi:` prefix (e.g. `dpapi:01000000d08c…`). Only the same user on the same
+computer can decrypt it. The key is still never sent to the browser — only
+`has_key` and the `key_hint` (last 4 characters).
+
+- An old `config.json` with a plain key keeps working: on the next settings save
+  the key gets encrypted.
+- Moving `config.json` to another computer/account: the encrypted key won't open
+  there — just paste the key again in the settings.
+- Exporting settings does **not** include the key by default (see "Export and import").
+- The speech key `tts_api_key` is encrypted the same way (DPAPI) and is never
+  sent to the browser: `/api/config` exposes `has_tts_key` and `tts_key_hint` instead.
+
+### Preset parameters and variables
+
+A preset has two new fields:
+
+- **Parameters** (`params`) — lines like `name=default value` (one per line) or
+  just `name` without a value. In steps and in the AI instruction a parameter is
+  substituted as `{name}`. When launching a preset with parameters Sky asks for
+  the values (pre-filling the defaults); via the API they can be passed at once:
+  `POST /api/presets/run {"id": "...", "variables": {"name": "..."}}`.
+- **Built-in variables** — available in any preset without declaring:
+  `{date}` (2026-12-20), `{time}` (21:48), `{datetime}`, `{user}` (Windows user
+  name), `{home}`, `{desktop}` (OneDrive-aware), `{computer}` (PC name),
+  `{clipboard}` (current clipboard text). Variables are substituted in steps, in
+  parameter defaults and in passed `variables` — e.g. `default=report-{date}`
+  becomes `report-2026-12-20`.
+
+### Preset triggers (hotkey and schedule)
+
+The **Triggers** field (`triggers`) — one line per trigger:
+
+```
+hotkey ctrl+alt+1
+schedule 09:00
+schedule 09:00 mon-fri
+```
+
+- `hotkey <combo>` — a global hotkey that launches the preset (same syntax as
+  the agent hotkeys: `ctrl+alt+1`, `ctrl+shift+f5`, `win+...`).
+- `schedule HH:MM [days]` — launch on a schedule, once a day at that minute.
+  Days: `1..7` (1 = Monday), `mon..sun`, a range `mon-fri` or a list
+  `mon,wed,fri`; no days means every day.
+- If the agent is busy at that moment, the launch is skipped with a warning in
+  the log (category `trigger`) rather than queued.
+- The trigger status (whether a hotkey is registered, which schedules are active)
+  is shown in the preset editor; busy combos are marked.
+
+### Response speech (TTS)
+
+The **Settings → Speak responses** option (`tts_enabled`, off by default) makes
+Sky read answers (`say`) and questions (`ask`, `confirm`) aloud. The engine is
+chosen in **Settings → Speech engine** (`tts_engine`):
+
+- **`sapi`** — Windows voices via the built-in `System.Speech` (PowerShell),
+  works offline, nothing extra to install. The voice is the `tts_voice` field
+  (empty means the default Windows voice; available voices depend on the system
+  language).
+- **`api`** — a neural network: OpenAI-compatible `POST {base_url}/audio/speech`
+  (`model`, `input`, `voice`, `response_format: wav`). Settings: `tts_base_url`,
+  `tts_api_key`, `tts_model`, `tts_api_voice` (empty means `alloy`). Empty
+  `tts_base_url` / `tts_api_key` mean "use the main model's URL and key"
+  (`base_url` / `api_key`). The **Load model list** button requests
+  `GET {base_url}/models` with that key (endpoint `POST /api/tts/models`, the key
+  is sent in the body, not in the URL) and lists all provider models, moving
+  speech-like ones (`tts`, `speech`, `audio`, `voice`, …) to the top. The TTS key
+  is encrypted with DPAPI on disk like the main one and never returned by
+  `/api/config`. Audio files (wav/mp3), JSON with `audio`/`b64_json` and `url`
+  links are supported; playback uses winmm (`PlaySoundW` for WAV, MCI for mp3).
+
+**Secrets are never spoken.** Before synthesis (and before sending text to an
+external API) the text goes through `redact_secrets`: values after words like
+"пароль", "password", "PIN", "confirmation code", "token", "secret", "API key",
+tokens like `sk-…`/`rk-…`/`pk-…`/`api-…`, card numbers and any 4+ digit
+sequences (except dates/times like `2026-12-20`, `10:30`) are replaced with
+"скрыто" (or `hidden` for Latin text). Ordinary words after "password"
+("пароль от аккаунта", "password is required") are left alone. For the API
+engine `prepare_text` runs again inside `synthesize_api`, so secrets never reach
+the speech server either.
+
+TTS volume is the **TTS volume** slider (`tts_volume`, 0–100, default 100):
+for `sapi` it is passed to `SpeechSynthesizer.Volume`, for `api` WAV audio is
+scaled sample-by-sample (16-bit PCM) and mp3 is adjusted via MCI
+(`setaudio … volume to`).
+
+- Long text is trimmed to ~1200 characters, line breaks and extra whitespace
+  are collapsed into a single space.
+- Speech runs in the background and does not block the agent; when the agent is
+  stopped or a new answer arrives, the previous phrase is interrupted (the SAPI
+  process is killed, playback stops via `stop_playback`).
+- TTS API errors do not break the task: they are written to the detailed log
+  (category `tts`, at most once per 15 seconds).
+- For `ask` with options Sky speaks the question and numbers the options so you
+  can answer by voice: "second" / "notes.txt".
+
+### Voice confirmation and option selection
+
+When the agent asks for clarification ("really delete the file?") or offers a
+choice ("found several files, which one to delete"), the interface shows a block
+with option buttons (`.pending-option`) and a free-text answer input:
+
+- **`confirm`** — "Yes" / "No" buttons; by voice: "yes", "давай", "удаляй",
+  "подтверждаю" / "no", "нет", "отмена", "не надо"; "стоп" is an emergency stop.
+- **`ask "question" [option 1 | option 2 | ...]`** — up to 6 options (up to 80
+  characters each), numbered buttons. By voice you can answer with a number
+  ("second", "3"), the option text ("report.txt", "notes") or free text — then
+  the answer goes to the agent as is. If the phrase is ambiguous (matches several
+  options), Sky asks again.
+- While the agent waits for an answer the status is "Waiting for answer"; an
+  answer from the UI, by voice or via `POST /api/answer` / `/api/confirm`
+  continues the same run.
+
+Example in a task/preset: `ask "Which file to delete?" [report.txt | notes.txt | photo.jpg]`.
+
+### System tray and launching without a console
+
+Sky runs as a background app: **no console window stays open after launch**.
+
+- **`start.vbs`** — double-click launch with no window at all: it starts
+  `pythonw.exe sky.py` directly (if dependencies are missing, it opens `start.bat`).
+- **`start.bat`** — checks/installs dependencies, then starts Sky via `pythonw.exe`
+  and exits (the console window only flashes during the checks).
+- **`python sky.py`** — when started from a console (`python.exe`), Sky relaunches
+  itself under `pythonw.exe` in the background and the console process exits.
+  The relaunched process is marked with the `SKY_NO_RELAUNCH=1` environment variable.
+- If `pythonw.exe` next to the interpreter is missing (or `--console` / `--no-tray`
+  is passed), the console stays and on a normal launch is additionally hidden via
+  `ShowWindow(GetConsoleWindow(), SW_HIDE)`.
+
+The system tray icon is always created (unless `--no-tray`); menu: **Open**,
+**Stop**, **Pause/Resume**, **Exit**. The icon is generated automatically
+(`%USERPROFILE%\.sky\tray.ico`).
+
+- `--console` — keep the console open (the log is visible in the window, no relaunch).
+- `--no-tray` — don't create the icon and don't detach (useful for debugging and
+  for running on a server without a desktop).
+- On launch a balloon says "Sky v1.1.0 started — address".
+- If the tray is unavailable, the console is not hidden and a warning is printed.
+- Critical errors (no Pillow, port busy) without a console are shown as a Windows
+  message box (`MessageBoxW`).
+
+### Export and import of settings (no cloud)
+
+The settings have **Export** and **Import** buttons:
+
+- **Export** downloads a single JSON file (`format: "sky-export"`, `version: 1`)
+  with settings and presets. By default the API key is **not** included; to
+  include it (encrypted as `dpapi:…`, or plain if not yet encrypted) click
+  "Export with key" or open `GET /api/export?key=1`. The file goes nowhere — it's
+  a regular download.
+- **Import** — pick a file and `POST /api/import {"data": {...}, "mode": "merge"}`.
+  The `merge` mode (default) updates settings and presets by id keeping `created`
+  on existing ones; `replace` replaces the presets entirely. Unknown fields are
+  ignored, duplicate ids inside the file are skipped (the first one wins),
+  `temperature`/`max_turns` and other numbers are validated against limits.
+  A broken encrypted key doesn't break the import — the field is just skipped.
+
+### Update check and installation
+
+The settings have an **Updates** block (`auto_check_updates` — check on start,
+on by default; `update_url` — manifest address):
+
+- By default `update_url` is empty and Sky checks the GitHub releases of this
+  repository: `https://api.github.com/repos/KailHet/sky-assistant/releases/latest`
+  (project page: <https://github.com/KailHet/sky-assistant>). Publish a release
+  with the tag `v1.1.0` and a zip asset (or just the tag — the source zipball is
+  used then) to ship an update. The full version history is in
+  [CHANGELOG.md](CHANGELOG.md).
+
+- **Check for updates** — `GET /api/update/check` (you can pass `?url=…`). Sky
+  fetches the manifest, compares versions and shows: current and new version,
+  the **changelog**, a link to the release page.
+- **Update** — `POST /api/update/apply`: downloads the zip archive from the
+  manifest `url` (up to 200 MB, http/https or `file://` only), unpacks it into a
+  temporary folder, copies the project files over the installed ones and
+  restarts Sky (`POST /api/restart`). User data (`config.json`, `presets.json`,
+  logs, etc.) is never overwritten; `__pycache__` and `.git` are skipped; paths
+  with `..` or absolute paths in the archive are rejected.
+- Manifest format — plain JSON:
+
+```json
+{
+  "version": "1.1.0",
+  "url": "https://example.com/sky-1.1.0.zip",
+  "changelog": "- model fallback\n- spoken replies",
+  "page": "https://example.com/sky/releases/1.1.0"
+}
+```
+
+  Fields `latest`/`tag`, `download_url`/`zip`/`asset`, `changes`/`notes`/`body`
+  are also accepted. Instead of your own manifest you can point at a GitHub
+  release URL or the GitHub releases API — Sky takes `tag_name`, `body` as the
+  changelog and the zip asset from `assets` (or `zipball_url`).
+
+---
+
 ## Agent commands
 
 On each turn the model receives a screenshot (reduced to `screenshot_max_side` on the
@@ -439,7 +688,12 @@ Tokens are spent mainly on the number of turns and the model's "reasoning", so:
 - **Input isolation** — Sky marks its synthetic input events (`dwExtraInfo`) so they
   aren't confused with real ones.
 - **Locality** — the web server listens on `127.0.0.1`; the API key is stored only in
-  `%USERPROFILE%\.sky\config.json` and is never sent to the browser.
+  `%USERPROFILE%\.sky\config.json`, **encrypted with DPAPI** (tied to the Windows
+  account, `dpapi:` prefix), and is never sent to the browser.
+- **Export and updates** — exporting settings does not include the API key by
+  default (only on explicit request, and then encrypted); the file is not sent
+  anywhere. Updates never overwrite user data or the config, and the archive is
+  checked for path traversal.
 - **Limits** — the turn limit and the commands-per-turn limit protect against
   "looping".
 
@@ -452,9 +706,10 @@ Tokens are spent mainly on the number of turns and the model's "reasoning", so:
 
 ```
 %USERPROFILE%\.sky\
-  config.json         settings (including the API key, ui_language, …)
+  config.json         settings (API key encrypted as dpapi:…)
   models_cache.json   provider model list cache
-  presets.json        presets (macros) — recorded action sequences
+  presets.json        presets (macros) — recorded action sequences, parameters and triggers
+  tray.ico            system tray icon (generated automatically)
   models\
       vosk-model-small-ru-0.22\   Russian speech recognition model for voice control
   runs\<id>\          runs (id like 20261217-205054-aada):
@@ -471,8 +726,9 @@ The directory can be changed with the `SKY_HOME` environment variable.
 ## Project layout
 
 ```
-sky.py              entry point: server, hotkeys, opening the browser
+sky.py              entry point: server, hotkeys, tray, opening the browser
 start.bat           one-click launch (+ auto-install of Pillow, tinyasr, vosk, sounddevice)
+start.vbs           double-click launch with no console window (pythonw.exe)
 sky/
   __init__.py           version
   config.py             settings, validation, key storage
@@ -491,7 +747,14 @@ sky/
   i18n.py               localization: loading dictionaries from localization/, language choice
                         by the setting and Accept-Language
   agent.py              main agent loop: screenshot → model → commands → execution → …
-  presets.py            presets (macros): storage, step parsing, voice phrase matching
+  presets.py            presets (macros): storage, step parsing, voice phrase matching,
+                        parameters/variables and triggers
+  secret.py             API key encryption via Windows DPAPI
+  tts.py                response speech (System.Speech via PowerShell)
+  triggers.py           preset triggers: hotkeys and schedule
+  tray.py               system tray icon (Win32), console-less launch (pythonw) and console hiding
+  backup.py             export/import of settings and presets (JSON file, no cloud)
+  updater.py            update check via manifest/GitHub release and zip installation
   server.py             web server (stdlib ThreadingHTTPServer), REST API, SSE, static files
   static/
     index.html          interface markup
@@ -502,7 +765,11 @@ tests/
   test_commands.py      command parser tests
   test_agent.py         agent integration tests with fakes (no real input)
   test_voice.py         voice tests: speech normalisation, wake words, listener logic
-  test_presets.py       preset tests: storage, steps, phrase matching, launch without a model
+  test_presets.py       preset tests: storage, steps, phrase matching, launch without a model,
+                        parameters, variables and triggers
+  test_triggers.py      preset trigger tests: hotkeys, schedule, skip when busy
+  test_backup.py        export/import of settings and presets tests
+  test_updater.py       update check/installation tests (manifest, GitHub, zip, traversal protection)
   test_config.py        settings tests (validation, ui_language, …)
   test_i18n.py          localization tests: dictionaries, placeholders, keys from index.html, language choice
   smoke_server.py       smoke check of a real server (API, SSE, screenshots, 401)
@@ -524,14 +791,20 @@ requirements.txt        pillow, vosk, sounddevice
 | POST | `/api/config` | save settings |
 | GET  | `/api/models` | provider model list (cached; `?refresh=1` — refresh) |
 | POST | `/api/key/check` | check the API key with a request to the provider |
+| POST | `/api/tts/models` | all provider models for choosing the TTS model `{base_url, api_key}` (empty — taken from the TTS/main settings) |
 | POST | `/api/start` | start a task `{task, dry_run}` |
 | POST | `/api/stop` / `/api/pause` / `/api/resume` | control the agent |
-| POST | `/api/answer` / `/api/confirm` | answer to `ask` (`{text}`) / `confirm` (`{allow}`) |
+| POST | `/api/answer` / `/api/confirm` | answer to `ask` (`{text}` — option text or free answer) / `confirm` (`{allow}`) |
 | GET  | `/api/voice/status` / `/api/voice/devices` | voice module state / list of microphones |
 | POST | `/api/voice/start` / `/api/voice/stop` | turn microphone listening on / off |
 | GET  | `/api/presets` | presets, actions of the last run (for "Save from last run") |
 | POST | `/api/presets/save` / `/api/presets/delete` | save / delete a preset |
-| POST | `/api/presets/run` | launch a preset `{id, dry_run}` without calling the model |
+| POST | `/api/presets/run` | launch a preset `{id, dry_run, variables}` without calling the model (parameters are passed in `variables`) |
+| POST | `/api/restart` | restart Sky (used after an update) |
+| GET  | `/api/export` | download settings and presets export (`?key=1` — include the API key) |
+| POST | `/api/import` | import `{data, mode: "merge"\|"replace"}` |
+| GET  | `/api/update/check` | check for updates (`?url=` — manifest address instead of `update_url` from settings) |
+| POST | `/api/update/apply` | download and install an update `{url}` (response `{ok, updated, files, restart}`) |
 | GET  | `/api/runs`, `/api/runs/<id>`, `/api/runs/<id>/log` | past runs |
 | GET  | `/shots/<id>/shot-NNN.jpg` | run screenshots |
 

@@ -73,6 +73,109 @@ class ConfigTests(unittest.TestCase):
         cfg.update({"api_key": "…7890"})
         self.assertEqual(cfg.get("api_key"), "sk-secret-1234567890")
 
+    def test_api_key_encrypted_on_disk(self):
+        cfg = Config(self.path)
+        cfg.update({"api_key": "sk-secret-dpapi-987654321"})
+        raw = self.path.read_text(encoding="utf-8")
+        self.assertNotIn("sk-secret-dpapi-987654321", raw)
+        stored = json.loads(raw)["api_key"]
+        self.assertTrue(stored.startswith("dpapi:"))
+        # ключ из памяти остаётся открытым для запросов к API
+        self.assertEqual(cfg.get("api_key"), "sk-secret-dpapi-987654321")
+        # повторная загрузка расшифровывает ключ (DPAPI привязан к пользователю Windows)
+        cfg2 = Config(self.path)
+        if sys.platform == "win32":
+            self.assertEqual(cfg2.get("api_key"), "sk-secret-dpapi-987654321")
+        self.assertTrue(cfg2.public()["has_key"])
+
+    def test_plain_api_key_from_old_config_still_works(self):
+        self.path.write_text(json.dumps({"api_key": "sk-plain-old-123456789"}), encoding="utf-8")
+        cfg = Config(self.path)
+        if sys.platform == "win32":
+            self.assertEqual(cfg.get("api_key"), "sk-plain-old-123456789")
+        cfg.update({"temperature": 0.3})
+        raw = json.loads(self.path.read_text(encoding="utf-8"))
+        if sys.platform == "win32":
+            self.assertTrue(raw["api_key"].startswith("dpapi:"))
+            # старый открытый ключ зашифрован при следующем сохранении
+
+    def test_fallback_models_parsing(self):
+        cfg = Config(self.path)
+        pub = cfg.update({"fallback_models": "~a/one, ~b/two\n~c/three\n~a/one\n,,"})
+        self.assertEqual(pub["fallback_models"], ["~a/one", "~b/two", "~c/three"])
+        pub = cfg.update({"fallback_models": ["~x/1", " ~y/2 ", "", "~x/1"]})
+        self.assertEqual(pub["fallback_models"], ["~x/1", "~y/2"])
+        many = [f"~m/{i}" for i in range(20)]
+        pub = cfg.update({"fallback_models": many})
+        self.assertEqual(len(pub["fallback_models"]), 8)
+
+    def test_planner_tts_update_settings(self):
+        cfg = Config(self.path)
+        pub = cfg.update({
+            "planner_enabled": True,
+            "planner_model": "  ~openai/gpt-mini  ",
+            "tts_enabled": 1,
+            "tts_voice": "  Microsoft Irina Desktop ",
+            "update_url": "https://example.com/sky-update.json",
+            "auto_check_updates": False,
+        })
+        self.assertTrue(pub["planner_enabled"])
+        self.assertEqual(pub["planner_model"], "~openai/gpt-mini")
+        self.assertTrue(pub["tts_enabled"])
+        self.assertEqual(pub["tts_voice"], "Microsoft Irina Desktop")
+        self.assertEqual(pub["update_url"], "https://example.com/sky-update.json")
+        self.assertFalse(pub["auto_check_updates"])
+        # недопустимый адрес обновлений отклоняется
+        with self.assertRaises(ValueError):
+            cfg.update({"update_url": "ftp://bad/file.json"})
+        with self.assertRaises(ValueError):
+            cfg.update({"update_url": "javascript:alert(1)"})
+        self.assertEqual(cfg.update({"update_url": ""})["update_url"], "")
+        cfg.update({"update_url": "https://example.com/sky-update.json"})
+        # перезагрузка сохраняет значения
+        cfg2 = Config(self.path)
+        self.assertTrue(cfg2.get("planner_enabled"))
+        self.assertEqual(cfg2.get("planner_model"), "~openai/gpt-mini")
+        self.assertTrue(cfg2.get("tts_enabled"))
+        self.assertEqual(cfg2.get("update_url"), "https://example.com/sky-update.json")
+
+    def test_tts_api_settings(self):
+        cfg = Config(self.path)
+        pub = cfg.update({
+            "tts_engine": "api",
+            "tts_base_url": "  https://tts.example/v1/  ",
+            "tts_api_key": "sk-tts-secret-1234567890",
+            "tts_model": "  gpt-4o-mini-tts ",
+            "tts_api_voice": "  nova ",
+        })
+        self.assertEqual(pub["tts_engine"], "api")
+        self.assertEqual(pub["tts_base_url"], "https://tts.example/v1")
+        self.assertEqual(pub["tts_model"], "gpt-4o-mini-tts")
+        self.assertEqual(pub["tts_api_voice"], "nova")
+        self.assertNotIn("tts_api_key", pub)
+        self.assertTrue(pub["has_tts_key"])
+        self.assertEqual(pub["tts_key_hint"], "…7890")
+        raw = self.path.read_text(encoding="utf-8")
+        self.assertNotIn("sk-tts-secret-1234567890", raw)
+        self.assertTrue(json.loads(raw)["tts_api_key"].startswith("dpapi:"))
+        self.assertEqual(cfg.get("tts_api_key"), "sk-tts-secret-1234567890")
+        # маска не затирает сохранённый ключ TTS
+        cfg.update({"tts_api_key": "…7890"})
+        self.assertEqual(cfg.get("tts_api_key"), "sk-tts-secret-1234567890")
+        # неизвестный движок -> sapi, недопустимый адрес -> ошибка
+        self.assertEqual(cfg.update({"tts_engine": "weird"})["tts_engine"], "sapi")
+        with self.assertRaises(ValueError):
+            cfg.update({"tts_base_url": "ftp://bad"})
+        self.assertEqual(cfg.update({"tts_base_url": ""})["tts_base_url"], "")
+        # громкость TTS ограничивается 0..100
+        self.assertEqual(cfg.update({"tts_volume": 40})["tts_volume"], 40)
+        self.assertEqual(cfg.update({"tts_volume": 250})["tts_volume"], 100)
+        self.assertEqual(cfg.update({"tts_volume": -10})["tts_volume"], 0)
+        cfg2 = Config(self.path)
+        if sys.platform == "win32":
+            self.assertEqual(cfg2.get("tts_api_key"), "sk-tts-secret-1234567890")
+        self.assertTrue(cfg2.public()["has_tts_key"])
+
 
 if __name__ == "__main__":
     unittest.main()

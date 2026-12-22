@@ -32,7 +32,7 @@ open TARGET                  open a URL, file, folder or app by name: open notep
 run "command"                run a command line in cmd.exe (dangerous — ask first unless the user requested it)
 note "text"                  short progress note shown to the user (your plan / what you are doing)
 say "text"                   something important to the user
-ask "question"               ask the user and wait for the answer
+ask "question" [opt1|opt2]   ask the user and wait for the answer; optional choices become buttons
 confirm "question"           ask the user to confirm a risky or irreversible action
 done "text"                  finish the task and give the final answer to the user
 
@@ -76,6 +76,7 @@ def build_context(
     feedback: str = "",
     notes: list[str] | None = None,
     answers: list[str] | None = None,
+    plan: str = "",
     dry_run: bool = False,
     inspect_note: str = "",
     remaining_actions: int = 8,
@@ -140,6 +141,11 @@ def build_context(
         lines.append("Your previous notes:")
         for n in notes[-6:]:
             lines.append(f"  - {n}")
+    if plan:
+        lines.append("Plan (follow it, adapt if the screen differs):")
+        for ln in str(plan).strip().splitlines()[:12]:
+            if ln.strip():
+                lines.append("  " + ln.strip())
     if answers:
         lines.append("User replies:")
         for a in answers[-4:]:

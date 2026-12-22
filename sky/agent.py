@@ -13,7 +13,7 @@ import traceback
 import uuid
 from pathlib import Path
 
-from . import i18n, providers, screen
+from . import i18n, presets, providers, screen, tts
 from .bus import Bus, RunLog
 from .commands import Command, describe, kind_of, marker_of, parse_line, short
 from .config import Config, app_dir
@@ -23,6 +23,13 @@ from .prompt import SYSTEM_PROMPT, build_context
 MOUSE_CMDS = {"move", "click", "double", "drag", "scroll"}
 KEY_CMDS = {"type", "press", "hold", "release"}
 ACTION_CMDS = MOUSE_CMDS | KEY_CMDS | {"wait", "inspect", "clip", "open", "run", "monitor"}
+
+PLANNER_PROMPT = (
+    "You are the planner for Sky, an AI agent that controls a Windows computer with mouse and keyboard commands. "
+    "Given the user's task, write a short, concrete step-by-step plan for the executor: 3 to 7 numbered steps, "
+    "one per line, naming windows, buttons and the order of actions. Write the plan in the language of the task. "
+    "Output only the plan, no introduction or extra commentary. If the task is simple, one step is enough."
+)
 
 
 def _clamp_px(v: float, hi: int) -> int:
@@ -124,6 +131,10 @@ class AgentController:
         self._action_count = 0
         self._stats = self._blank_stats()
         self.state = self._blank_state()
+        self._tts_err_at = 0.0
+        self._speaker = tts.Speaker(cfg, on_error=self._on_tts_error)
+        self._active_model = str(cfg.get("model"))
+        self._plan = ""
 
     # ---- состояние ---------------------------------------------------------
     @staticmethod
@@ -153,6 +164,7 @@ class AgentController:
             "pending": None,
             "result": None,
             "error": None,
+            "plan": "",
             "last_feedback": "",
             "started_at": None,
             "finished_at": None,
@@ -243,10 +255,12 @@ class AgentController:
             self._limit_noted = False
             self._action_count = 0
             self._stats = self._blank_stats()
+            self._active_model = str(self.cfg.get("model"))
+            self._plan = ""
             self.state = self._blank_state()
             self.state.update({
                 "status": "running", "run_id": run_id, "task": task, "kind": kind, "dry_run": bool(dry_run),
-                "model": str(self.cfg.get("model")), "started_at": time.time(),
+                "model": self._active_model, "started_at": time.time(),
             })
         self.bus.emit({"type": "reset", "state": self.snapshot()["state"]})
         return run_id, run_dir, log
@@ -267,7 +281,7 @@ class AgentController:
         th.start()
         return {"run_id": run_id}
 
-    def start_preset(self, preset: dict, dry_run: bool = False) -> dict:
+    def start_preset(self, preset: dict, dry_run: bool = False, variables: dict | None = None) -> dict:
         """Запускает пресет (макрос): по шагам без нейросети или по ИИ-инструкции.
 
         Если у пресета заполнена «инструкция для нейросети» (instruction), пресет
@@ -275,9 +289,16 @@ class AgentController:
         и куда нажать (нужен API-ключ, тратятся токены). Шаги steps при этом не
         выполняются. Если инструкции нет — пресет, как раньше, отрабатывает шаги
         без нейросети и без API-ключа.
+
+        variables — значения параметров пресета (переопределяют значения по
+        умолчанию); встроенные переменные ({date}, {time}, {user} …) доступны всегда.
         """
         if not isinstance(preset, dict):
             raise ValueError(self._t("server.preset_invalid"))
+        try:
+            preset = presets.apply_variables(preset, variables)
+        except Exception:
+            pass
         name = str(preset.get("name") or self._t("server.preset_default_name")).strip() \
             or self._t("server.preset_default_name")
         instruction = str(preset.get("instruction") or "").strip()
@@ -355,6 +376,10 @@ class AgentController:
             return False
         self._stop.set()
         self._pause.clear()
+        try:
+            self._speaker.stop()
+        except Exception:
+            pass
         with self._lock:
             p = self._pending
             holder = self._holder
@@ -418,7 +443,43 @@ class AgentController:
             p["event"].set()
         return True
 
+    def pending(self) -> dict | None:
+        """Текущий вопрос агента к пользователю (ask/confirm) или None."""
+        with self._lock:
+            p = self._pending
+            if not p:
+                return None
+            return {"kind": p.get("kind"), "text": p.get("text") or "",
+                    "options": list(p.get("options") or [])}
+
     # ---- внутренние помощники ----------------------------------------------
+    def _on_tts_error(self, message: str) -> None:
+        """Ошибка синтеза речи: в подробный лог, но не чаще раза в 15 секунд."""
+        now = time.time()
+        if now - self._tts_err_at < 15:
+            return
+        self._tts_err_at = now
+        log = self._log
+        if log is not None:
+            try:
+                log.log("warn", "tts", self._t("server.tts_failed", error=short(message, 200)))
+            except Exception:
+                pass
+
+    def _speak(self, text: str) -> None:
+        """Озвучить фразу серверным TTS (если включён tts_enabled)."""
+        try:
+            if self._speaker.enabled():
+                self._speaker.speak(text)
+        except Exception:
+            pass
+
+    def shutdown(self) -> None:
+        try:
+            self._speaker.shutdown()
+        except Exception:
+            pass
+
     def _wait_if_paused(self) -> None:
         if not self._pause.is_set():
             return
@@ -574,16 +635,27 @@ class AgentController:
         return new_shot, changed
 
     # ---- вопросы пользователю ----------------------------------------------
-    def _ask_user(self, kind: str, text: str) -> tuple[bool, str | bool | None]:
-        """kind: 'ask' -> (False, answer|None); 'confirm' -> (True, allow)."""
-        entry = self._tl(kind, text=text, status="waiting")
+    def _ask_user(self, kind: str, text: str, options: list[str] | None = None) -> tuple[bool, str | bool | None]:
+        """kind: 'ask' -> (False, answer|None); 'confirm' -> (True, allow).
+
+        options — варианты ответа для ask (кнопки в интерфейсе и выбор голосом).
+        """
+        opts = [str(o) for o in (options or []) if str(o).strip()] if kind == "ask" else []
+        entry = self._tl(kind, text=text, status="waiting", options=opts)
         box: dict = {"answer": None, "allow": None}
         ev = threading.Event()
-        pending = {"id": entry["id"], "kind": kind, "text": text}
+        pending: dict = {"id": entry["id"], "kind": kind, "text": text}
+        if opts:
+            pending["options"] = opts
         with self._lock:
-            self._pending = {"kind": kind, "text": text, "event": ev, "box": box, "id": entry["id"]}
+            self._pending = {"kind": kind, "text": text, "event": ev, "box": box, "id": entry["id"],
+                             "options": opts}
         self._set(pending=pending, status="waiting")
         self.bus.emit({"type": "pending", "pending": pending})
+        spoken = text
+        if opts:
+            spoken = text + ". " + "; ".join(f"{i + 1}. {o}" for i, o in enumerate(opts))
+        self._speak(spoken)
         if self._log:
             self._log.log("info", "user", self._t("server.ask_question" if kind == "ask" else "server.ask_confirm",
                                                   text=short(text, 200)))
@@ -657,6 +729,7 @@ class AgentController:
         if name == "say":
             text = args["text"]
             self._tl("say", text=text)
+            self._speak(text)
             if self._log:
                 self._log.log("info", "agent", self._t("server.agent_says", text=short(text, 300)))
             fb.append("Message shown to the user.")
@@ -667,6 +740,7 @@ class AgentController:
             self._result = text
             self._done = True
             self._tl("done", text=text, ok=True)
+            self._speak(text)
             if self._log:
                 self._log.log("info", "agent", self._t("server.task_done", text=short(text, 400)))
             fb.append("You called done. The run ends after this turn.")
@@ -674,7 +748,8 @@ class AgentController:
 
         if name in ("ask", "confirm"):
             text = args["text"]
-            is_confirm, value = self._ask_user(name, text)
+            options = args.get("options") if name == "ask" else None
+            is_confirm, value = self._ask_user(name, text, options)
             if name == "ask":
                 if value is None:
                     fb.append("User did not answer (the run is stopping).")
@@ -1058,10 +1133,49 @@ class AgentController:
             out.append(m)
         return out
 
+    def _model_chain(self) -> list[str]:
+        """Цепочка моделей: текущая (или основная) + запасные из fallback_models."""
+        primary = str(self.cfg.get("model") or "").strip()
+        active = str(getattr(self, "_active_model", "") or "").strip()
+        raw = list(self.cfg.get("fallback_models") or [])
+        chain: list[str] = []
+        for m in [active or primary, primary] + raw:
+            s = str(m or "").strip()
+            if s and s not in chain:
+                chain.append(s)
+        return chain
+
     def _stream_turn(self, messages: list[dict], turn: int, fb: list[str]) -> tuple[str, dict | None, str]:
+        """Ход модели с fallback-цепочкой: при ошибке пробуем следующую модель."""
+        chain = self._model_chain()
+        last_err: providers.ProviderError | None = None
+        for idx, model in enumerate(chain):
+            if self._stop.is_set():
+                return "", None, ""
+            try:
+                res = self._stream_turn_model(model, messages, turn, fb)
+                if model != self._active_model:
+                    self._active_model = model
+                return res
+            except providers.ProviderError as e:
+                last_err = e
+                if self._stop.is_set() or e.status in (401, 403) or fb or idx >= len(chain) - 1:
+                    raise
+                nxt = chain[idx + 1]
+                if self._log:
+                    self._log.log("warn", "model", self._t(
+                        "server.fallback_switch", model=model, next=nxt, error=short(e.message or str(e), 200)),
+                        detail=e.detail)
+                self._tl("info", text=self._t("server.fallback_note", model=model, next=nxt))
+                self._active_model = nxt
+                self._set(model=nxt)
+        if last_err is not None:
+            raise last_err
+        return "", None, ""
+
+    def _stream_turn_model(self, model: str, messages: list[dict], turn: int, fb: list[str]) -> tuple[str, dict | None, str]:
         base = str(self.cfg.get("base_url"))
         key = str(self.cfg.get("api_key"))
-        model = str(self.cfg.get("model"))
         info = providers.find_model(base, model, key)
         payload: dict = {"model": model, "messages": self._trim_messages(messages), "stream": True}
         if info is None or info.get("supports_temperature"):
@@ -1278,6 +1392,61 @@ class AgentController:
         return content, usage, reasoning
 
     # ---- основной цикл запуска ---------------------------------------------
+    def _make_plan(self, task: str, log: RunLog) -> str:
+        """Планировщик: отдельный короткий текстовый вызов модели перед работой.
+
+        Ошибка планировщика не валит задачу — просто работаем без плана.
+        """
+        if not bool(self.cfg.get("planner_enabled")):
+            return ""
+        base = str(self.cfg.get("base_url"))
+        key = str(self.cfg.get("api_key"))
+        model = str(self.cfg.get("planner_model") or "").strip() or self._active_model or str(self.cfg.get("model"))
+        payload: dict = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": PLANNER_PROMPT},
+                {"role": "user", "content": task},
+            ],
+            "stream": False,
+        }
+        try:
+            info = providers.find_model(base, model, key)
+            if info is None or info.get("supports_temperature"):
+                payload["temperature"] = float(self.cfg.get("temperature"))
+        except Exception:
+            pass
+        holder: dict = {}
+        with self._lock:
+            self._holder = holder
+        try:
+            log.log("info", "planner", self._t("server.planner_start", model=model))
+            data = providers.chat_once(base, key, payload, timeout=60.0, holder=holder)
+        except providers.ProviderError as e:
+            if not self._stop.is_set():
+                log.log("warn", "planner", self._t("server.planner_failed", error=short(e.message or str(e), 200)))
+            return ""
+        except Exception as e:  # noqa: BLE001
+            log.log("warn", "planner", self._t("server.planner_failed", error=short(str(e), 200)))
+            return ""
+        finally:
+            with self._lock:
+                if self._holder is holder:
+                    self._holder = None
+        if self._stop.is_set():
+            return ""
+        if isinstance(data.get("usage"), dict):
+            self._add_usage(data.get("usage"), model)
+        content = str(data.get("content") or "").strip()
+        if not content:
+            return ""
+        if len(content) > 2000:
+            content = content[:2000].rstrip()
+        log.log("info", "planner", self._t("server.planner_ready", plan=short(content, 600)))
+        self._tl("plan", text=content, model=model)
+        self._set(plan=content)
+        return content
+
     def _run(self, task: str, run_id: str, run_dir: Path, log: RunLog) -> None:
         status = "error"
         err_msg: str | None = None
@@ -1289,6 +1458,7 @@ class AgentController:
             messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
             feedback = ""
             turn = 0
+            self._plan = self._make_plan(task, log)
             while turn < max_turns:
                 if self._stop.is_set():
                     break
@@ -1335,6 +1505,7 @@ class AgentController:
                     monitors_visited=self._monitors_visited,
                     held=held,
                     feedback=feedback, notes=self._notes, answers=self._answers,
+                    plan=self._plan,
                     dry_run=self._dry_run,
                     remaining_actions=int(self.cfg.get("max_actions_per_turn") or 8),
                 )
@@ -1433,7 +1604,7 @@ class AgentController:
                 "actions": self._action_count, "action_edits": None,
                 "prompt_tokens": stats["prompt_tokens"], "completion_tokens": stats["completion_tokens"],
                 "cost": stats["cost"] if stats["cost_known"] else None,
-                "elapsed": round(elapsed, 2), "model": str(self.cfg.get("model")),
+                "elapsed": round(elapsed, 2), "model": self._active_model or str(self.cfg.get("model")),
                 "dry_run": self._dry_run, "finished_at": time.time(),
             }
             summary.pop("action_edits", None)
@@ -1563,6 +1734,8 @@ class AgentController:
                 result = {"ok": failed == 0, "text": self._result}
             elif status == "stopped":
                 result = {"ok": False, "text": self._result or self._t("server.stopped_by_user")}
+            if result and status == "done":
+                self._speak(str(result.get("text") or ""))
             self._pending = None
             self._holder = None
             self.bus.emit({"type": "pending", "pending": None})

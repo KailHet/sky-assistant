@@ -15,6 +15,8 @@ import re
 import threading
 from pathlib import Path
 
+from . import secret
+
 DEFAULT_BASE_URL = "https://routerai.ru/api/v1"
 DEFAULT_MODEL = "~openai/gpt-latest"
 
@@ -55,6 +57,24 @@ DEFAULTS: dict = {
     "reply_language": "auto",      # auto | ru | en
     "ui_language": "auto",         # язык веб-интерфейса: auto (язык системы) | en | ru | код из localization/
     "history_turns": 4,            # сколько прошлых ходов держать в переписке с моделью
+    # цепочка запасных моделей: если основная недоступна/ошибка — пробуем следующие по порядку
+    "fallback_models": [],
+    # планировщик: отдельный текстовый вызов модели перед работой, план — в контексте исполнителя
+    "planner_enabled": False,
+    "planner_model": "",           # "" — та же модель, что основная
+    # озвучка ответов сервером (Windows SAPI через PowerShell), работает и без открытого браузера
+    "tts_enabled": False,
+    "tts_engine": "sapi",          # sapi — голоса Windows; api — нейросеть (OpenAI-совместимый /audio/speech)
+    "tts_voice": "",               # "" — голос по умолчанию Windows
+    # нейросетевая озвучка: пустые base_url/api_key означают «как у основной модели»
+    "tts_base_url": "",
+    "tts_api_key": "",             # на диске шифруется DPAPI, как и основной api_key
+    "tts_model": "",               # модель озвучки, например tts-1 / gpt-4o-mini-tts
+    "tts_api_voice": "",           # голос в API ("" — alloy)
+    "tts_volume": 100,             # громкость озвучки 0..100 (оба движка)
+    # проверка обновлений
+    "update_url": "",              # URL манифеста JSON (version, url, changelog) или GitHub-релиза
+    "auto_check_updates": True,
     # голосовое управление (микрофон + ключевое слово, русская речь, Vosk локально)
     "voice_enabled": False,        # слушать микрофон при запуске Sky
     "voice_engine": "tinyasr",        # движок распознавания по умолчанию: tinyasr | vosk | faster-whisper | whisper.cpp
@@ -75,9 +95,13 @@ LIMITS: dict = {
     "jpeg_quality": (40, 95),
     "history_turns": (0, 12),
     "voice_timeout": (3, 30),
+    "tts_volume": (0, 100),
 }
-BOOL_KEYS = {"confirm_shell", "voice_enabled", "voice_auto_start"}
-STR_KEYS = {"api_key", "base_url", "model", "reply_language", "voice_wake_words", "voice_device"}
+BOOL_KEYS = {"confirm_shell", "voice_enabled", "voice_auto_start",
+             "planner_enabled", "tts_enabled", "auto_check_updates"}
+STR_KEYS = {"api_key", "base_url", "model", "reply_language", "voice_wake_words", "voice_device",
+            "planner_model", "tts_voice", "update_url", "tts_base_url", "tts_model", "tts_api_voice"}
+MAX_FALLBACK_MODELS = 8
 
 
 class Config:
@@ -94,6 +118,11 @@ class Config:
             if isinstance(raw, dict):
                 with self._lock:
                     base = copy.deepcopy(DEFAULTS)
+                    # API-ключи на диске зашифрованы DPAPI; старые открытые ключи читаются как есть
+                    raw = dict(raw)
+                    for _k in ("api_key", "tts_api_key"):
+                        if isinstance(raw.get(_k), str) and secret.is_encrypted(raw[_k]):
+                            raw[_k] = secret.unprotect(raw[_k])
                     clean = self._sanitize(raw, base=base, strict=False)
                     # новые/недостающие поля из DEFAULTS сохраняем, старые значения — поверх
                     merged = dict(base)
@@ -107,7 +136,12 @@ class Config:
 
     def save(self) -> None:
         with self._lock:
-            data = json.dumps(self._data, ensure_ascii=False, indent=2)
+            disk = copy.deepcopy(self._data)
+            for _k in ("api_key", "tts_api_key"):
+                key = disk.get(_k) or ""
+                if key:
+                    disk[_k] = secret.protect(key)
+            data = json.dumps(disk, ensure_ascii=False, indent=2)
             tmp = self.path.with_suffix(".tmp")
             tmp.write_text(data, encoding="utf-8")
             os.replace(tmp, self.path)
@@ -130,12 +164,15 @@ class Config:
             return self.public()
 
     def public(self) -> dict:
-        """Конфиг без API-ключа."""
+        """Конфиг без API-ключей."""
         with self._lock:
-            out = {k: v for k, v in self._data.items() if k != "api_key"}
+            out = {k: v for k, v in self._data.items() if k not in ("api_key", "tts_api_key")}
             key = self._data.get("api_key") or ""
             out["has_key"] = bool(key)
             out["key_hint"] = ("…" + key[-4:]) if len(key) >= 8 else ("…" if key else "")
+            tts_key = self._data.get("tts_api_key") or ""
+            out["has_tts_key"] = bool(tts_key)
+            out["tts_key_hint"] = ("…" + tts_key[-4:]) if len(tts_key) >= 8 else ("…" if tts_key else "")
             return out
 
     # ---- validation -----------------------------------------------------
@@ -166,12 +203,22 @@ class Config:
                         raise ValueError("Базовый URL должен начинаться с http:// или https://")
                     continue
                 out[key] = url
-            elif key == "api_key":
+            elif key in ("api_key", "tts_api_key"):
                 s = str(value or "").strip()
                 # маска из интерфейса («••••» / «…ab12») — значит, ключ не менялся
                 if not s or "•" in s or s.startswith("…"):
                     continue
                 out[key] = s
+            elif key == "tts_base_url":
+                url = str(value or "").strip().rstrip("/")
+                if url and not (url.startswith("http://") or url.startswith("https://")):
+                    if strict:
+                        raise ValueError("TTS base URL must start with http:// or https://")
+                    continue
+                out[key] = url
+            elif key == "tts_engine":
+                te = str(value or "sapi").strip().lower()
+                out[key] = te if te in ("sapi", "api") else "sapi"
             elif key == "model":
                 m = str(value or "").strip()
                 if not m:
@@ -196,6 +243,39 @@ class Config:
                 out[key] = ve if ve in ("vosk", "faster-whisper", "whisper.cpp", "tinyasr") else "tinyasr"
             elif key == "voice_model":
                 out[key] = str(value or "").strip()
+            elif key == "fallback_models":
+                out[key] = self._parse_model_list(value)
+            elif key == "planner_model":
+                out[key] = str(value or "").strip()
+            elif key == "tts_voice":
+                out[key] = str(value or "").strip()
+            elif key in ("tts_model", "tts_api_voice"):
+                out[key] = str(value or "").strip()
+            elif key == "update_url":
+                url = str(value or "").strip()
+                if url and not (url.startswith("http://") or url.startswith("https://")):
+                    if strict:
+                        raise ValueError("update_url must start with http:// or https://")
+                    continue
+                out[key] = url
             elif key in STR_KEYS:
                 out[key] = str(value or "")
+        return out
+
+    @staticmethod
+    def _parse_model_list(value) -> list[str]:
+        """Список запасных моделей из массива или строки (через запятую/перенос)."""
+        if isinstance(value, (list, tuple)):
+            parts = [str(x) for x in value]
+        else:
+            parts = re.split(r"[,;\n]+", str(value or ""))
+        out: list[str] = []
+        seen: set[str] = set()
+        for p in parts:
+            s = str(p).strip()
+            if s and s not in seen:
+                seen.add(s)
+                out.append(s)
+                if len(out) >= MAX_FALLBACK_MODELS:
+                    break
         return out

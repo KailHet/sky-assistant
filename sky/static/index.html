@@ -229,6 +229,76 @@
         </div>
 
         <div class="form-section">
+          <h3 data-i18n="ui.settings.fallback_section">Fallback chain and planner</h3>
+          <label class="field compact"><span data-i18n="ui.settings.fallback_models">Fallback models (one per line or comma-separated)</span>
+            <textarea id="cfgFallbackModels" rows="3" spellcheck="false" placeholder="~openai/gpt-4o-mini&#10;~anthropic/claude-3.5-haiku" data-i18n-placeholder="ui.settings.fallback_placeholder"></textarea></label>
+          <span class="field-hint" data-i18n="ui.settings.fallback_hint">If the main model fails (network error, rate limit, unavailable), Sky switches to the next model in the list for this run. Authorization errors (401/403) do not trigger a switch.</span>
+          <label class="check"><input type="checkbox" id="cfgPlannerEnabled"><span data-i18n="ui.settings.planner_enabled">Enable the planner: build a step-by-step plan with a separate model call before execution</span></label>
+          <label class="field compact"><span data-i18n="ui.settings.planner_model">Planner model (empty — same as the main model)</span>
+            <input type="text" id="cfgPlannerModel" placeholder="e.g. ~openai/gpt-4o-mini" spellcheck="false"></label>
+          <span class="field-hint" data-i18n="ui.settings.planner_hint">The planner sees the task and writes a short plan; the executor receives the plan in its context and follows it, adapting to what is on screen. A planner failure does not cancel the task.</span>
+        </div>
+
+        <div class="form-section">
+          <h3 data-i18n="ui.settings.tts_section">Server voice (TTS)</h3>
+          <label class="check"><input type="checkbox" id="cfgServerTts"><span data-i18n="ui.settings.tts_server">Speak answers, questions and confirmation prompts on the server (Windows voices)</span></label>
+          <label class="field compact"><span data-i18n="ui.settings.tts_volume">TTS volume (0–100)</span>
+            <input type="range" id="cfgTtsVolume" min="0" max="100" step="5" value="100">
+            <span class="field-hint" id="cfgTtsVolumeVal">100%</span></label>
+          <label class="field compact"><span data-i18n="ui.settings.tts_engine">Speech engine</span>
+            <select id="cfgTtsEngine">
+              <option value="sapi" data-i18n="ui.settings.tts_engine_sapi">Windows voices (offline)</option>
+              <option value="api" data-i18n="ui.settings.tts_engine_api">Neural network (API)</option>
+            </select></label>
+          <div id="ttsSapiFields">
+            <label class="field compact"><span data-i18n="ui.settings.tts_voice">Voice name (empty — system default)</span>
+              <input type="text" id="cfgTtsVoice" placeholder="e.g. Microsoft Irina Desktop" spellcheck="false"></label>
+          </div>
+          <div id="ttsApiFields" class="hidden">
+            <label class="field compact"><span data-i18n="ui.settings.tts_base_url">TTS API server (empty — same as the main model)</span>
+              <input type="text" id="cfgTtsBaseUrl" placeholder="https://api.example.com/v1" spellcheck="false"></label>
+            <label class="field compact"><span data-i18n="ui.settings.tts_api_key">TTS API key (empty — same as the main model)</span>
+              <input type="password" id="cfgTtsApiKey" autocomplete="off" spellcheck="false"></label>
+            <label class="field compact"><span data-i18n="ui.settings.tts_model">TTS model</span>
+              <input type="text" id="cfgTtsModel" list="ttsModelList" placeholder="e.g. gpt-4o-mini-tts" spellcheck="false" data-i18n-placeholder="ui.settings.tts_model_placeholder"></label>
+            <datalist id="ttsModelList"></datalist>
+            <div class="row gap">
+              <button type="button" class="btn ghost" id="btnTtsModels" data-i18n="ui.settings.tts_models_load">Load model list</button>
+              <span class="field-hint" id="ttsModelsStatus"></span>
+            </div>
+            <label class="field compact"><span data-i18n="ui.settings.tts_api_voice">TTS voice (API)</span>
+              <input type="text" id="cfgTtsApiVoice" placeholder="alloy" spellcheck="false"></label>
+            <span class="field-hint" data-i18n="ui.settings.tts_api_hint">The text is sent to the provider's /audio/speech endpoint. Passwords, PIN codes and tokens are never sent or spoken — they are masked.</span>
+          </div>
+          <span class="field-hint" data-i18n="ui.settings.tts_server_hint">Works even with the browser closed. When Sky asks a question, it reads the question and the answer options aloud; you can answer by voice (“yes” / “no”, an option number or its text).</span>
+        </div>
+
+        <div class="form-section">
+          <h3 data-i18n="ui.settings.updates_section">Updates</h3>
+          <label class="field compact"><span data-i18n="ui.settings.update_url">Update manifest URL (JSON or GitHub release)</span>
+            <input type="text" id="cfgUpdateUrl" placeholder="https://…/sky-update.json" spellcheck="false" data-i18n-placeholder="ui.settings.update_url_placeholder"></label>
+          <span class="field-hint" data-i18n="ui.settings.update_url_hint">JSON manifest: {"version": "1.1.0", "url": "link to the .zip", "changelog": "what's new"}. A GitHub Releases API link also works.</span>
+          <label class="check"><input type="checkbox" id="cfgAutoCheckUpdates"><span data-i18n="ui.settings.auto_check_updates">Check for updates automatically on startup</span></label>
+          <div class="key-row">
+            <button class="btn small" id="btnUpdateCheck" type="button" data-i18n="ui.settings.update_check">Check for updates</button>
+            <button class="btn small primary hidden" id="btnUpdateApply" type="button" data-i18n="ui.settings.update_apply">Update now</button>
+          </div>
+          <div class="field-hint" id="updateStatus"></div>
+          <pre id="updateChangelog" class="update-changelog hidden"></pre>
+        </div>
+
+        <div class="form-section">
+          <h3 data-i18n="ui.settings.backup_section">Export and import</h3>
+          <div class="key-row">
+            <button class="btn small" id="btnExportSettings" type="button" data-i18n="ui.settings.export">Export settings and presets</button>
+            <label class="btn small import-btn"><span data-i18n="ui.settings.import">Import from file…</span><input type="file" id="fileImportSettings" accept=".json,application/json"></label>
+          </div>
+          <label class="check"><input type="checkbox" id="cfgExportKey"><span data-i18n="ui.settings.export_key">Include the API key in the export (encrypted; works only for this Windows user)</span></label>
+          <span class="field-hint" data-i18n="ui.settings.backup_hint">The export is a regular local JSON file (no cloud). Import merges settings and presets: matching presets are updated, new ones are added.</span>
+          <div class="field-hint" id="backupStatus"></div>
+        </div>
+
+        <div class="form-section">
           <h3 data-i18n="ui.settings.voice_section">Voice control (microphone)</h3>
           <label class="field compact"><span data-i18n="ui.settings.voice_engine">Speech recognition engine</span>
             <select id="cfgVoiceEngine"></select>
@@ -316,6 +386,12 @@
           <label class="field"><span data-i18n="ui.presets.steps_label">Steps — the same commands the agent writes (one per line)</span>
             <textarea id="presetSteps" rows="12" spellcheck="false" data-i18n-placeholder="ui.presets.steps_placeholder" placeholder="open &quot;C:\Program Files\Example\browser.exe&quot;&#10;wait 2000&#10;click 120 340&#10;type &quot;https://example.com/…&quot;&#10;press Enter"></textarea>
           </label>
+          <label class="field compact"><span data-i18n="ui.presets.params_label">Parameters — one per line: name=default value</span>
+            <textarea id="presetParams" rows="3" spellcheck="false" placeholder="user=manager&#10;report_date={date}" data-i18n-placeholder="ui.presets.params_placeholder"></textarea></label>
+          <span class="field-hint" data-i18n="ui.presets.params_hint">Use a parameter in steps or the instruction as {name}. Built-in variables are always available: {date}, {time}, {datetime}, {user}, {home}, {desktop}, {computer}, {clipboard}. When you run a preset manually, Sky asks for the parameter values.</span>
+          <label class="field compact"><span data-i18n="ui.presets.triggers_label">Triggers — one per line: hotkey ctrl+alt+1 or schedule 09:00 mon-fri</span>
+            <textarea id="presetTriggers" rows="3" spellcheck="false" placeholder="hotkey ctrl+alt+1&#10;schedule 09:00 mon-fri" data-i18n-placeholder="ui.presets.triggers_placeholder"></textarea></label>
+          <span class="field-hint" data-i18n="ui.presets.triggers_hint">A hotkey runs the preset from anywhere; a schedule runs it at the given time (days are optional: 1–7 or mon–sun / пн–вс). A trigger is skipped if the agent is already running.</span>
           <span class="field-hint" data-i18n-html="ui.presets.steps_hint_html">Commands: <code>click X Y</code>, <code>double X Y</code>, <code>type "text"</code>, <code>press Ctrl+V</code>, <code>wait 500</code>, <code>open "path or link"</code>, <code>run "command"</code>, <code>monitor 2</code>, <code>scroll X Y DX DY</code>. The full list with hints is in the “Action from the list” dropdown above. Lines starting with <code>#</code> are comments. A preset without an instruction runs without the AI model, spends no tokens and needs no API key.</span>
           <div class="preset-pick-bar">
             <button class="btn small" id="btnPresetPick" type="button" data-i18n="ui.presets.pick">🎯 Pick coordinates from the screen</button>

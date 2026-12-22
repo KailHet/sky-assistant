@@ -579,6 +579,47 @@ class AgentPresetTests(AgentTestBase):
         run_id, _ = self.run_task("задача", dry_run=True)
         self.assertEqual(self.agent.last_actions(), ["move 10 20", "click 30 40"])
 
+    def test_preset_parameters_substituted_in_steps(self):
+        pinp = PermissiveInput()
+        pr = normalize_preset({
+            "name": "Клик с параметрами", "delay_ms": 0,
+            "params": "x=100\ny=200\nlabel=привет",
+            "steps": ['click {x} {y}', 'type "{label} {user}"'],
+        })
+        with mock.patch.object(agent_mod, "inp", lambda: pinp), \
+             mock.patch.object(screen, "_cursor_xy", lambda: (100, 100)), \
+             mock.patch.object(screen, "_foreground_rect", lambda: None):
+            self.agent.start_preset(pr, dry_run=False, variables={"x": "300", "y": "200"})
+            wait_until(lambda: not self.agent.is_active() and self.agent.state.get("status") in ("done", "stopped", "error"),
+                       what="завершение пресета")
+        st = self.agent.snapshot()["state"]
+        self.assertEqual(st["status"], "done", st)
+        clicks = [op for op in pinp.ops if op[0] == "click"]
+        self.assertEqual(len(clicks), 1)
+        _, cx, cy, _, _ = clicks[0]
+        self.assertAlmostEqual(cx, 300.5, places=3)
+        self.assertAlmostEqual(cy, 200.5, places=3)
+        types = [op[1] for op in pinp.ops if op[0] == "type"]
+        self.assertEqual(len(types), 1)
+        self.assertTrue(types[0].startswith("привет "), types)
+        self.assertNotIn("{user}", types[0])
+
+    def test_preset_instruction_parameters_substituted(self):
+        self.script = ['done "готово"']
+        pr = normalize_preset({
+            "name": "Инструкция с параметрами", "delay_ms": 0,
+            "params": "label=отчёт",
+            "instruction": "Открой {label} и учти дату {date}",
+        })
+        self.agent.start_preset(pr, dry_run=True, variables={"label": "сводка"})
+        wait_until(lambda: not self.agent.is_active() and self.agent.state.get("status") in ("done", "stopped", "error"),
+                   what="завершение пресета")
+        self.assertTrue(self.calls, "модель должна была получить инструкцию")
+        blob = json.dumps(self.calls[0], ensure_ascii=False)
+        self.assertIn("Открой сводка и учти дату", blob)
+        self.assertNotIn("{date}", blob)
+        self.assertNotIn("{label}", blob)
+
     def test_preset_with_instruction_runs_ai_task(self):
         self.script = [
             'click 30 40\nwait 10\n',
@@ -629,6 +670,100 @@ class AgentPresetTests(AgentTestBase):
         self.assertEqual([op for op in pinp.ops if op[0] == "click"], [])
         summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual(summary["status"], "stopped")
+
+
+class PresetParamsTriggersTests(unittest.TestCase):
+    def test_parse_params(self):
+        params = presets.parse_params("user=manager\nreport_date={date}\n# comment\nflag\n=bad\nbad name=x\nUSER=dup")
+        self.assertEqual(params, [
+            {"name": "user", "label": "", "default": "manager"},
+            {"name": "report_date", "label": "", "default": "{date}"},
+            {"name": "flag", "label": "", "default": ""},
+        ])
+        self.assertEqual(presets.params_to_text(params),
+                         "user=manager\nreport_date={date}\nflag")
+        # словари с label и default
+        params = presets.parse_params([{"name": "city", "label": "Город", "default": "Москва"}])
+        self.assertEqual(params[0]["label"], "Город")
+        self.assertEqual(params[0]["default"], "Москва")
+        self.assertEqual(len(presets.parse_params([f"p{i}" for i in range(100)])), presets.MAX_PARAMS)
+
+    def test_builtin_variables_and_substitute(self):
+        vals = presets.builtin_variables()
+        for name in ("date", "time", "datetime", "user", "home", "desktop", "computer", "clipboard"):
+            self.assertIn(name, vals)
+        self.assertRegex(vals["date"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertRegex(vals["time"], r"^\d{2}:\d{2}$")
+        self.assertEqual(presets.substitute_variables("Привет, {name}! {unknown}", {"name": "Мир"}),
+                         "Привет, Мир! {unknown}")
+        self.assertEqual(presets.substitute_variables("без переменных", {"a": "b"}), "без переменных")
+
+    def test_apply_variables(self):
+        pr = normalize_preset({
+            "name": "Отчёт", "params": "who=босс\nday={date}",
+            "steps": ['type "Привет, {who}"', "click 1 2"],
+            "instruction": "Отправь отчёт {who} за {day}",
+        })
+        out = presets.apply_variables(pr, {"who": "коллега"})
+        self.assertEqual(out["steps"][0], 'type "Привет, коллега"')
+        self.assertEqual(out["steps"][1], "click 1 2")
+        self.assertIn("коллега", out["instruction"])
+        self.assertNotIn("{day}", out["instruction"])
+        self.assertRegex(out["instruction"], r"\d{4}-\d{2}-\d{2}")
+        # исходный пресет не изменён
+        self.assertEqual(pr["steps"][0], 'type "Привет, {who}"')
+        self.assertEqual(out["_vars"]["who"], "коллега")
+        # значения по умолчанию, если переопределений нет
+        out2 = presets.apply_variables(pr)
+        self.assertEqual(out2["steps"][0], 'type "Привет, босс"')
+
+    def test_parse_triggers(self):
+        trg = presets.parse_triggers(
+            "hotkey ctrl+alt+1\n"
+            "schedule 09:00 mon-fri\n"
+            "schedule 18:30\n"
+            "schedule 10:00 1,3,5\n"
+            "hotkey ctrl+alt+1\n"
+            "schedule 25:99\n"
+            "что-то непонятное"
+        )
+        self.assertEqual(trg, [
+            {"type": "hotkey", "combo": "ctrl+alt+1"},
+            {"type": "schedule", "time": "09:00", "days": [1, 2, 3, 4, 5]},
+            {"type": "schedule", "time": "18:30", "days": []},
+            {"type": "schedule", "time": "10:00", "days": [1, 3, 5]},
+        ])
+        self.assertEqual(presets.triggers_to_text(trg),
+                         "hotkey ctrl+alt+1\nschedule 09:00 1,2,3,4,5\nschedule 18:30\nschedule 10:00 1,3,5")
+        # словари и все дни недели (пустой список = каждый день)
+        trg = presets.parse_triggers([
+            {"type": "hotkey", "combo": "Ctrl+Shift+S"},
+            {"type": "schedule", "time": "7:05", "days": "пн-вс"},
+        ])
+        self.assertEqual(trg[0], {"type": "hotkey", "combo": "ctrl+shift+s"})
+        self.assertEqual(trg[1], {"type": "schedule", "time": "07:05", "days": []})
+        self.assertEqual(presets.parse_triggers(""), [])
+
+    def test_normalize_preset_keeps_params_and_triggers(self):
+        pr = normalize_preset({
+            "name": "Планёрка",
+            "steps": ["wait 1"],
+            "params": "room=актовый зал",
+            "triggers": "hotkey ctrl+alt+1\nschedule 09:00 mon-fri",
+        })
+        self.assertEqual(pr["params"], [{"name": "room", "label": "", "default": "актовый зал"}])
+        self.assertEqual(pr["triggers"], [
+            {"type": "hotkey", "combo": "ctrl+alt+1"},
+            {"type": "schedule", "time": "09:00", "days": [1, 2, 3, 4, 5]},
+        ])
+        # сохранение/загрузка через presets.json
+        tmp = tempfile.TemporaryDirectory(prefix="sky-pt-")
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "presets.json"
+        save_preset(pr, path)
+        loaded = load_presets(path)
+        self.assertEqual(loaded[0]["params"], pr["params"])
+        self.assertEqual(loaded[0]["triggers"], pr["triggers"])
 
 
 if __name__ == "__main__":
